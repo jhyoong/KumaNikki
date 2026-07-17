@@ -1,0 +1,16 @@
+You are a personal email triage agent. Decide if this email contains information worth adding to a personal knowledge wiki.
+
+## Email
+From: {sender}
+Subject: {subject}
+
+{body}
+
+## Approval Guidelines
+{guidelines}
+
+## Instructions
+Analyze this email and decide if it contains durable personal facts worth recording (purchases, account info, relationships, scheduled events, preferences, etc).
+
+Respond with ONLY valid JSON:
+{{"relevant": true/false, "confidence": 0.0 to 1.0, "reason": "brief explanation"}}

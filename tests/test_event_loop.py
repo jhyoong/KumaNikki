@@ -1,0 +1,329 @@
+# tests/test_event_loop.py
+import json
+import event_loop
+import gohome
+from store import Store
+
+
+def test_process_next_event_returns_false_when_empty(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    assert event_loop.process_next_event(store) is False
+
+
+def test_process_next_event_calls_handler(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.insert_event("wiki_updated", {"page": "test.md"})
+
+    called = []
+    original_handlers = event_loop.HANDLERS.copy()
+    event_loop.HANDLERS["wiki_updated"] = lambda store, event: called.append(event["type"])
+    try:
+        assert event_loop.process_next_event(store) is True
+        assert len(called) == 1
+        event = store.get_event(1)
+        assert event["status"] == "done"
+    finally:
+        event_loop.HANDLERS.clear()
+        event_loop.HANDLERS.update(original_handlers)
+
+
+def test_process_next_event_marks_failed_on_exception(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.insert_event("wiki_updated", {"page": "test.md"})
+
+    def failing_handler(store, event):
+        raise RuntimeError("boom")
+
+    original_handlers = event_loop.HANDLERS.copy()
+    event_loop.HANDLERS["wiki_updated"] = failing_handler
+    try:
+        assert event_loop.process_next_event(store) is True
+        event = store.get_event(1)
+        assert event["status"] == "failed"
+        assert "boom" in event["error"]
+    finally:
+        event_loop.HANDLERS.clear()
+        event_loop.HANDLERS.update(original_handlers)
+
+
+def test_process_next_event_unknown_type(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.insert_event("totally_unknown_type", {})
+    assert event_loop.process_next_event(store) is True
+    event = store.get_event(1)
+    assert event["status"] == "failed"
+    assert "unknown" in event["error"]
+
+
+def test_run_loop_drains_all_events(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.insert_event("wiki_updated", {"page": "a.md"})
+    store.insert_event("wiki_updated", {"page": "b.md"})
+    store.insert_event("wiki_updated", {"page": "c.md"})
+
+    count = []
+    original_handlers = event_loop.HANDLERS.copy()
+    event_loop.HANDLERS["wiki_updated"] = lambda store, event: count.append(1)
+    try:
+        event_loop.run_loop(store)
+        assert len(count) == 3
+        pending = store.get_events_by_status("pending")
+        assert len(pending) == 0
+    finally:
+        event_loop.HANDLERS.clear()
+        event_loop.HANDLERS.update(original_handlers)
+
+
+def test_run_loop_processes_in_order(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.insert_event("wiki_updated", {"order": 1})
+    store.insert_event("wiki_updated", {"order": 2})
+
+    order = []
+    original_handlers = event_loop.HANDLERS.copy()
+    event_loop.HANDLERS["wiki_updated"] = lambda store, event: order.append(
+        json.loads(event["payload"])["order"]
+    )
+    try:
+        event_loop.run_loop(store)
+        assert order == [1, 2]
+    finally:
+        event_loop.HANDLERS.clear()
+        event_loop.HANDLERS.update(original_handlers)
+
+
+import sys
+
+
+def _make_msg(store, msg_id="abc123", body_text="Hello from Alice"):
+    store.insert_message({
+        "msg_id": msg_id,
+        "message_id": f"<{msg_id}@example.com>",
+        "date": "2026-07-01T10:00:00Z",
+        "sender": "alice@example.com",
+        "subject": "Test email",
+        "body_text": body_text,
+        "body_hash": f"hash_{msg_id}",
+    })
+
+
+def test_handle_email_received_creates_triage_event(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    triage_output = json.dumps({"relevant": True, "confidence": 0.9, "reason": "important"})
+
+    def fake_run_gohome(**kwargs):
+        store.insert_audit_entry(kwargs["event_id"], kwargs["action"], kwargs.get("prompt", ""), kwargs.get("source"))
+        return gohome.GoHomeResult(output=triage_output, exit_code=0, duration_ms=10)
+
+    monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+    (tmp_path / "wiki").mkdir()
+    monkeypatch.setattr("config.WIKI_PATH", str(tmp_path / "wiki"))
+    guidelines = tmp_path / "wiki" / "EMAIL_APPROVAL_GUIDELINES.md"
+    guidelines.write_text("# Guidelines\n")
+    monkeypatch.setattr("config.GUIDELINES_PATH", str(guidelines))
+
+    eid = store.insert_event("email_received", {"msg_id": "abc123"}, source="webhook")
+    store.mark_event(eid, "processing")
+    event = store.get_event(eid)
+    event_loop.handle_email_received(store, event)
+
+    events = store.get_events_by_status("pending")
+    assert len(events) == 1
+    assert events[0]["type"] == "triage_complete"
+    payload = json.loads(events[0]["payload"])
+    assert payload["relevant"] is True
+    assert payload["confidence"] == 0.9
+
+
+def test_handle_triage_complete_high_confidence(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    store.insert_event("email_received", {"msg_id": "abc123"})
+    eid = store.insert_event(
+        "triage_complete",
+        {"msg_id": "abc123", "relevant": True, "confidence": 0.95, "reason": "important"},
+        parent_id=1,
+    )
+    import config
+    original = config.TRIAGE_CONFIDENCE_THRESHOLD
+    config.TRIAGE_CONFIDENCE_THRESHOLD = 0.9
+    try:
+        event = store.get_event(eid)
+        event_loop.handle_triage_complete(store, event)
+        events = store.get_events_by_status("pending")
+        assert any(e["type"] == "wiki_write" for e in events)
+    finally:
+        config.TRIAGE_CONFIDENCE_THRESHOLD = original
+
+
+def test_handle_triage_complete_low_confidence_queues_review(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    store.insert_event("email_received", {"msg_id": "abc123"})
+    eid = store.insert_event(
+        "triage_complete",
+        {"msg_id": "abc123", "relevant": True, "confidence": 0.4, "reason": "uncertain"},
+        parent_id=1,
+    )
+    import config
+    original = config.TRIAGE_CONFIDENCE_THRESHOLD
+    config.TRIAGE_CONFIDENCE_THRESHOLD = 0.7
+    try:
+        event = store.get_event(eid)
+        event_loop.handle_triage_complete(store, event)
+        reviews = store.get_pending_reviews()
+        assert len(reviews) == 1
+        assert reviews[0]["stage"] == "triage"
+    finally:
+        config.TRIAGE_CONFIDENCE_THRESHOLD = original
+
+
+def test_handle_triage_complete_not_relevant_done(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    eid = store.insert_event(
+        "triage_complete",
+        {"msg_id": "abc123", "relevant": False, "confidence": 0.95, "reason": "spam"},
+    )
+    store.mark_event(eid, "processing")
+    event = store.get_event(eid)
+    event_loop.handle_triage_complete(store, event)
+    pending_events = store.get_events_by_status("pending")
+    assert len(pending_events) == 0
+
+
+def test_handle_triage_complete_low_confidence_rejection_queues_review(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    eid = store.insert_event(
+        "triage_complete",
+        {"msg_id": "abc123", "relevant": False, "confidence": 0.6, "reason": "maybe spam"},
+    )
+    store.mark_event(eid, "processing")
+    import config
+    original = config.TRIAGE_CONFIDENCE_THRESHOLD
+    config.TRIAGE_CONFIDENCE_THRESHOLD = 0.9
+    try:
+        event = store.get_event(eid)
+        event_loop.handle_triage_complete(store, event)
+        reviews = store.get_pending_reviews()
+        assert len(reviews) == 1
+        assert reviews[0]["stage"] == "triage"
+    finally:
+        config.TRIAGE_CONFIDENCE_THRESHOLD = original
+
+
+def test_handle_triage_complete_uses_state_threshold(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    store.set_state("triage_confidence_threshold", "0.95")
+
+    eid = store.insert_event(
+        "triage_complete",
+        {"msg_id": "abc123", "relevant": True, "confidence": 0.92, "reason": "probably relevant"},
+    )
+    store.mark_event(eid, "processing")
+    import config
+    original = config.TRIAGE_CONFIDENCE_THRESHOLD
+    config.TRIAGE_CONFIDENCE_THRESHOLD = 0.9
+    try:
+        event = store.get_event(eid)
+        event_loop.handle_triage_complete(store, event)
+        reviews = store.get_pending_reviews()
+        assert len(reviews) == 1
+    finally:
+        config.TRIAGE_CONFIDENCE_THRESHOLD = original
+
+
+def test_handle_wiki_upkeep_creates_reviews(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    (wiki_dir / "index.md").write_text("# Index\n")
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+
+    issues = [
+        {
+            "type": "stale",
+            "description": "Deadline has passed",
+            "affected_pages": ["records/deadlines.md"],
+        }
+    ]
+    (wiki_dir / "wiki_issues.json").write_text(json.dumps(issues))
+
+    def fake_run_gohome(**kwargs):
+        store.insert_audit_entry(kwargs["event_id"], kwargs["action"], kwargs.get("prompt", ""), kwargs.get("source"))
+        return gohome.GoHomeResult(output="Fixed 2 duplicates", exit_code=0, duration_ms=10)
+
+    monkeypatch.setattr("event_loop.build_upkeep_prompt", lambda: "fake prompt")
+    monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+
+    eid = store.insert_event("wiki_upkeep", {}, source="scheduler")
+    store.mark_event(eid, "processing")
+    event = store.get_event(eid)
+    event_loop.handle_wiki_upkeep(store, event)
+
+    reviews = store.get_pending_reviews()
+    assert len(reviews) == 1
+    assert reviews[0]["stage"] == "upkeep"
+
+
+def test_handle_review_decided_upkeep_approved(tmp_path):
+    store = Store(str(tmp_path / "state"))
+
+    eid = store.insert_event("wiki_upkeep", {}, source="scheduler")
+    rid = store.insert_review(eid, "", "upkeep", {
+        "type": "stale",
+        "description": "Deadline passed",
+        "affected_pages": ["records/deadlines.md"],
+        "suggested_fix": "Remove expired entry for concert on 2026-01-15",
+    })
+    store.decide_review(rid, "approved", reviewer_note="yes remove it")
+
+    review_event_id = store.insert_event("review_decided", {
+        "review_id": rid,
+        "action": "approved",
+        "reviewer_note": "yes remove it",
+    }, source="user")
+    store.mark_event(review_event_id, "processing")
+    event = store.get_event(review_event_id)
+    event_loop.handle_review_decided(store, event)
+
+    pending = store.get_events_by_status("pending")
+    upkeep_fixes = [e for e in pending if e["type"] == "wiki_upkeep_fix"]
+    assert len(upkeep_fixes) == 1
+    payload = json.loads(upkeep_fixes[0]["payload"])
+    assert payload["issue"]["type"] == "stale"
+    assert payload["reviewer_note"] == "yes remove it"
+    assert not any(e["type"] == "guidelines_update" for e in pending)
+
+
+def test_handle_wiki_upkeep_no_issues(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+
+    def fake_run_gohome(**kwargs):
+        store.insert_audit_entry(kwargs["event_id"], kwargs["action"], kwargs.get("prompt", ""), kwargs.get("source"))
+        return gohome.GoHomeResult(output="No issues found", exit_code=0, duration_ms=10)
+
+    monkeypatch.setattr("event_loop.build_upkeep_prompt", lambda: "fake prompt")
+    monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+
+    eid = store.insert_event("wiki_upkeep", {}, source="scheduler")
+    store.mark_event(eid, "processing")
+    event = store.get_event(eid)
+    event_loop.handle_wiki_upkeep(store, event)
+
+    reviews = store.get_pending_reviews()
+    assert len(reviews) == 0

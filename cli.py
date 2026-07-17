@@ -1,0 +1,179 @@
+# cli.py
+import argparse
+import sys
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kumanikki",
+        description="KumaNikki personal wiki pipeline",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("run", help="Sync emails and process pipeline")
+
+    sub.add_parser("serve", help="Start web UI")
+    sub.add_parser("webhook", help="Listen for new mail via JMAP EventSource")
+
+    retry = sub.add_parser("retry", help="Retry a failed event")
+    retry.add_argument("event_id", type=int, help="Event ID to retry")
+
+    sub.add_parser("status", help="Show pipeline statistics")
+    sub.add_parser("upkeep", help="Run wiki upkeep (find stale/duplicate/contradictory facts)")
+    sub.add_parser("start", help="Run everything: web UI, webhook listener, upkeep scheduler, event processor")
+
+    return parser
+
+
+def cmd_run():
+    import config
+    import sync
+    import event_loop
+    from store import Store
+
+    store = Store(config.STATE_DIR)
+    print("=== KumaNikki Pipeline ===\n")
+
+    print("Syncing emails...")
+    result = sync.sync_and_create_events(store, source="batch")
+    print(f"  Fetched: {result['fetched']} new messages")
+    print(f"  Events created: {result['events_created']}")
+
+    print("\nProcessing events...")
+    event_loop.run_loop(store)
+
+    stats = store.get_stats()
+    print(f"\nDone.")
+    print(f"  Pending: {stats['pending']}  Triaged: {stats['triaged']}  Extracted: {stats['extracted']}  Written: {stats['written']}")
+    print(f"  Failed: {stats['failed']}  Reviews: {stats['reviews_pending']}")
+
+
+def cmd_serve():
+    import web
+    web.main()
+
+
+def cmd_webhook():
+    import webhook
+    webhook.main()
+
+
+def cmd_retry(event_id):
+    import config
+    import event_loop
+    from store import Store
+
+    store = Store(config.STATE_DIR)
+    event = store.get_event(event_id)
+    if not event:
+        print(f"Event {event_id} not found.")
+        sys.exit(1)
+    if event["status"] != "failed":
+        print(f"Event {event_id} is not failed (status: {event['status']}).")
+        sys.exit(1)
+
+    store.reset_event(event_id)
+    print(f"Event {event_id} reset to pending. Processing...")
+    event_loop.run_loop(store)
+    print("Done.")
+
+
+def cmd_status():
+    import config
+    from store import Store
+
+    store = Store(config.STATE_DIR)
+    stats = store.get_stats()
+
+    print("=== KumaNikki Status ===\n")
+    print(f"Messages:   {stats['messages']}")
+    print(f"Pending:    {stats['pending']}")
+    print(f"Triaged:    {stats['triaged']}")
+    print(f"Extracted:  {stats['extracted']}")
+    print(f"Written:    {stats['written']}")
+    print(f"Failed:     {stats['failed']}")
+    print(f"Reviews:    {stats['reviews_pending']}")
+
+    last_sync = store.get_state("last_sync")
+    if last_sync:
+        print(f"\nLast sync: {last_sync}")
+
+
+def cmd_upkeep():
+    import config
+    import event_loop
+    from store import Store
+
+    store = Store(config.STATE_DIR)
+    print("=== KumaNikki Wiki Upkeep ===\n")
+    print("Creating upkeep event...")
+    store.insert_event("wiki_upkeep", {}, source="manual")
+    print("Processing...")
+    event_loop.run_loop(store)
+
+    reviews = store.get_pending_reviews()
+    upkeep_reviews = [r for r in reviews if r["stage"] == "upkeep"]
+    print(f"\nDone. {len(upkeep_reviews)} upkeep issues found and queued for review.")
+
+
+def cmd_start():
+    import threading
+    import time
+    import config
+    import event_loop
+    import webhook
+    import web
+    from store import Store
+
+    store = Store(config.STATE_DIR)
+    print("=== KumaNikki ===\n")
+
+    # Webhook listener thread (JMAP EventSource)
+    print("Starting EventSource listener...")
+    webhook_thread = threading.Thread(target=webhook.listen, args=(store,), daemon=True)
+    webhook_thread.start()
+
+    # Upkeep scheduler thread
+    interval_hours = config.UPKEEP_INTERVAL_HOURS
+    print(f"Starting upkeep scheduler (every {interval_hours}h)...")
+
+    def upkeep_scheduler():
+        while True:
+            time.sleep(interval_hours * 3600)
+            try:
+                print("[upkeep] Creating scheduled wiki_upkeep event...")
+                store.insert_event("wiki_upkeep", {}, source="scheduler")
+            except Exception as e:
+                print(f"[upkeep] Error: {e}")
+
+    upkeep_thread = threading.Thread(target=upkeep_scheduler, daemon=True)
+    upkeep_thread.start()
+
+    # Web UI with background event processor (main thread)
+    print(f"Starting web UI on port {config.WEB_PORT}...")
+    web.main()
+
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        sys.exit(1)
+
+    commands = {
+        "run": cmd_run,
+        "serve": cmd_serve,
+        "webhook": cmd_webhook,
+        "retry": lambda: cmd_retry(args.event_id),
+        "status": cmd_status,
+        "upkeep": cmd_upkeep,
+        "start": cmd_start,
+    }
+
+    commands[args.command]()
+
+
+if __name__ == "__main__":
+    main()

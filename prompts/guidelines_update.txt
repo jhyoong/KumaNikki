@@ -1,0 +1,21 @@
+You are updating the email approval guidelines based on a human review decision.
+
+## Review Decision
+Action: {action}
+Stage: {stage}
+Email from: {sender}
+Email subject: {subject}
+Reviewer note: {reviewer_note}
+
+## Context
+{content}
+
+## Instructions
+Read the file EMAIL_APPROVAL_GUIDELINES.md and update it to reflect this review decision.
+The action field is the human reviewer's final decision on whether this email should be processed.
+- If the action is "approved", add or update an entry under "Approved Patterns"
+- If the action is "rejected", add or update an entry under "Rejected Patterns"
+- Keep the guidelines concise and organized
+- Do not remove existing guidelines unless they directly contradict this new decision
+- Make sure to insert the new guidelines in the correct section of the document
+- You can append or update existing guidelines if they contain similar content

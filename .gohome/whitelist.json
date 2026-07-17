@@ -1,0 +1,19 @@
+{
+  "tools": [
+    "read",
+    "edit",
+    "write",
+    "subagent"
+  ],
+  "shell": [
+    "^ls",
+    "^git status",
+    "^git ls-files",
+    "^grep",
+    "^git log",
+    "^find",
+    "^git show",
+    "^ps",
+    "^head"
+  ]
+}

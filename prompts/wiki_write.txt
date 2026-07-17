@@ -1,0 +1,19 @@
+You are a wiki editor agent. Process this email and update the personal wiki.
+Read SCHEMA.md first to understand the structure.
+
+## Email
+From: {sender}
+Subject: {subject}
+Date: {date}
+
+{body}
+
+## Instructions
+- Read the existing wiki files to understand the current structure
+- Extract durable personal facts from this email (purchases, account info,
+  relationships, scheduled events, preferences, etc)
+- Write each fact to the appropriate page, creating new pages if needed
+- Use clear markdown formatting with inline citations:
+  `- Fact text [email:{date}, {msg_id}]`
+- Do not duplicate facts that already exist
+- Organize facts under appropriate section headings
