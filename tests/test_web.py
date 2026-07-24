@@ -274,6 +274,37 @@ def test_api_upkeep_trigger(tmp_path):
     assert any(e["type"] == "wiki_upkeep" for e in events)
 
 
+def test_api_settings_get_includes_sync_interval(tmp_path):
+    store = _setup_store(tmp_path)
+    import web
+    app = web.create_app(store, wiki_path=str(tmp_path / "wiki"))
+    client = TestClient(app)
+    resp = client.get("/api/settings")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "sync_interval_minutes" in data
+    assert data["sync_interval_minutes"] == 5
+
+
+def test_api_settings_update_sync_interval(tmp_path):
+    store = _setup_store(tmp_path)
+    import web
+    app = web.create_app(store, wiki_path=str(tmp_path / "wiki"))
+    client = TestClient(app)
+    resp = client.post("/api/settings", json={"sync_interval_minutes": 10})
+    assert resp.status_code == 200
+    assert store.get_state("sync_interval_minutes") == "10"
+
+
+def test_api_settings_reject_invalid_sync_interval(tmp_path):
+    store = _setup_store(tmp_path)
+    import web
+    app = web.create_app(store, wiki_path=str(tmp_path / "wiki"))
+    client = TestClient(app)
+    resp = client.post("/api/settings", json={"sync_interval_minutes": 0})
+    assert resp.status_code == 400
+
+
 def test_api_guidelines(tmp_path):
     store = _setup_store(tmp_path)
     wiki = tmp_path / "wiki"

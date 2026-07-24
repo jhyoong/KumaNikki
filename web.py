@@ -24,6 +24,7 @@ class ReviewAction(BaseModel):
 
 class SettingsUpdate(BaseModel):
     triage_confidence_threshold: float | None = None
+    sync_interval_minutes: int | None = None
 
 
 class PromptUpdate(BaseModel):
@@ -194,8 +195,10 @@ def create_app(
     def get_settings():
         s = get_store()
         triage = s.get_state("triage_confidence_threshold")
+        sync_interval = s.get_state("sync_interval_minutes")
         return {
             "triage_confidence_threshold": float(triage) if triage else config.TRIAGE_CONFIDENCE_THRESHOLD,
+            "sync_interval_minutes": int(sync_interval) if sync_interval else config.SYNC_INTERVAL_MINUTES,
         }
 
     @app.post("/api/settings")
@@ -205,6 +208,10 @@ def create_app(
             if not 0.0 <= body.triage_confidence_threshold <= 1.0:
                 raise HTTPException(status_code=400, detail="triage threshold must be between 0.0 and 1.0")
             s.set_state("triage_confidence_threshold", str(body.triage_confidence_threshold))
+        if body.sync_interval_minutes is not None:
+            if body.sync_interval_minutes < 1:
+                raise HTTPException(status_code=400, detail="sync interval must be at least 1 minute")
+            s.set_state("sync_interval_minutes", str(body.sync_interval_minutes))
         return {"status": "ok"}
 
     # --- API: Wiki ---
