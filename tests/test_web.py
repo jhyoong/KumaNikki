@@ -262,6 +262,18 @@ def test_api_prompts_put_invalid_name(tmp_path):
     assert resp.status_code == 400
 
 
+def test_api_upkeep_trigger(tmp_path):
+    store = _setup_store(tmp_path)
+    import web
+    app = web.create_app(store, wiki_path=str(tmp_path / "wiki"))
+    client = TestClient(app)
+    resp = client.post("/api/upkeep")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+    events = store.get_all_events()
+    assert any(e["type"] == "wiki_upkeep" for e in events)
+
+
 def test_api_guidelines(tmp_path):
     store = _setup_store(tmp_path)
     wiki = tmp_path / "wiki"

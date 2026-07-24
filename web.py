@@ -162,6 +162,13 @@ def create_app(
         
         return {"status": "ok"}
 
+    @app.post("/api/upkeep")
+    def trigger_upkeep():
+        s = get_store()
+        s.insert_event("wiki_upkeep", {}, source="manual")
+        threading.Thread(target=trigger_pipeline, args=(app,), daemon=True).start()
+        return {"status": "ok"}
+
     # --- API: Audit ---
 
     @app.get("/api/audit")
