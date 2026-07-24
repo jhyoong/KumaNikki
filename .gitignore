@@ -228,3 +228,5 @@ personal-wiki/
 
 # Audit logs
 logs/
+
+docs/old/*

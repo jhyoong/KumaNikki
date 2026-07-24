@@ -1,6 +1,6 @@
 # KumaNikki
 
-An event-driven personal wiki pipeline that syncs emails from a [Stalwart](https://stalw.art/) mail server via JMAP, delegates triage and extraction to [GoHome](https://github.com/nicholasgasior/gohome) CLI, and compiles approved facts into a structured markdown wiki. The wiki serves as a persistent knowledge base that any LLM or agent can read to answer personalized questions — the [Karpathy LLM Wiki pattern](https://x.com/karpathy/status/1867316809590571391).
+An event-driven personal wiki pipeline that syncs emails from a [Stalwart](https://stalw.art/) mail server via JMAP, delegates triage and extraction to [GoHome](https://github.com/jhyoong/gohome) CLI, and compiles approved facts into a structured markdown wiki. The wiki serves as a persistent knowledge base that any LLM or agent can read to answer personalized questions — the [Karpathy LLM Wiki pattern](https://x.com/karpathy/status/1867316809590571391).
 
 ## How it works
 
@@ -23,7 +23,7 @@ Wiki upkeep: `wiki_upkeep` -> review items -> `review_decided` -> `wiki_write` -
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/) for environment management
 - A running [Stalwart](https://stalw.art/) mail server with JMAP enabled
-- [GoHome CLI](https://github.com/nicholasgasior/gohome) (`gohome`) available on PATH
+- [GoHome CLI](https://github.com/jhyoong/gohome) (`gohome`) available on PATH
 - macOS
 
 ## Setup
