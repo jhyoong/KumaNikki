@@ -178,9 +178,10 @@
   <div class="centered">
     <h1>Review</h1>
     <div class="dashboard" id="review-dashboard"></div>
-    <div style="margin-bottom: 12px;">
+    <div style="margin-bottom: 12px; display: flex; gap: 8px; align-items: center;">
       <button class="sub-tab-btn active" id="sub-tab-reviews" onclick="showReviewSubTab('reviews')">Pending Reviews</button>
       <button class="sub-tab-btn" id="sub-tab-failed" onclick="showReviewSubTab('failed')">Failed Events</button>
+      <button id="btn-upkeep" onclick="triggerUpkeep()" style="margin-left:auto; padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.85rem; font-weight:500; background:#8b5cf6; color:#fff;">Run Upkeep</button>
     </div>
     <div id="reviews-section"></div>
     <div id="failed-section" style="display:none"></div>
@@ -199,7 +200,7 @@
   </div>
 </div>
 
-<!-- ===== AUDIT TAB ===== -->
+<!-- ===== EVENTS TAB ===== -->
 <div class="tab-content" id="content-events">
   <div class="centered wide">
     <h1>Events</h1>
@@ -674,6 +675,26 @@ async function saveSettings() {
     msg.style.color = '#ef4444';
   }
   setTimeout(() => { msg.textContent = ''; }, 3000);
+}
+
+/* ========== UPKEEP ========== */
+async function triggerUpkeep() {
+  const btn = document.getElementById('btn-upkeep');
+  btn.disabled = true;
+  btn.textContent = 'Running...';
+  try {
+    const resp = await fetch('/api/upkeep', {method: 'POST'});
+    if (!resp.ok) {
+      const err = await resp.json();
+      alert('Failed to trigger upkeep: ' + (err.detail || 'Unknown error'));
+    }
+  } catch (err) {
+    alert('Error triggering upkeep: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Run Upkeep';
+  }
+  loadStats();
 }
 
 /* ========== Initial load ========== */
