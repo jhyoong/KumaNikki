@@ -37,27 +37,35 @@ _pipeline_running = False
 
 
 def start_background_processor(app):
-    """Run event processing loop in background, polling for pending events every hour."""
+    """Poll for new emails and process pending events on a configurable interval."""
     def processor():
-        from datetime import datetime
+        import sync
         while True:
+            interval = config.SYNC_INTERVAL_MINUTES
+            val = app.state.store.get_state("sync_interval_minutes")
+            if val:
+                try:
+                    interval = int(val)
+                except ValueError:
+                    pass
+
             try:
                 s = app.state.store
+                result = sync.sync_and_create_events(s, source="poll")
+                if result["fetched"] or result["events_created"]:
+                    print(f"[web] Synced {result['fetched']} new, {result['events_created']} events created")
                 pending = s.get_events_by_status("pending")
                 if pending:
-                    print(f"[web] [{datetime.now().isoformat()}] Found {len(pending)} pending events, processing...")
+                    print(f"[web] Processing {len(pending)} pending events...")
                     event_loop.run_loop(s)
-                    print(f"[web] [{datetime.now().isoformat()}] Background processing completed")
-                else:
-                    # Poll every hour for pending events
-                    time.sleep(3600)
             except Exception as e:
                 print(f"[web] Background processor error: {e}")
-                time.sleep(300)  # Wait 5 minutes before retrying after error
-    
+
+            time.sleep(interval * 60)
+
     thread = threading.Thread(target=processor, daemon=True)
     thread.start()
-    print("[web] Background processor started (polling every hour)")
+    print(f"[web] Background processor started (polling every {config.SYNC_INTERVAL_MINUTES}m)")
     return thread
 
 
