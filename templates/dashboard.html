@@ -252,6 +252,10 @@
           <span style="font-size: 0.78rem; color: #8b91a5; display: block; margin-bottom: 4px;">Triage Confidence Threshold</span>
           <input type="number" id="settings-triage" min="0" max="1" step="0.05" style="width:100%; padding:6px 8px; border:1px solid #2d3140; border-radius:6px; font-size:0.82rem; background:#242836; color:#e2e5ed;">
         </label>
+        <label style="display:block; margin-bottom: 8px;">
+          <span style="font-size: 0.78rem; color: #8b91a5; display: block; margin-bottom: 4px;">Sync Interval (minutes)</span>
+          <input type="number" id="settings-sync-interval" min="1" step="1" style="width:100%; padding:6px 8px; border:1px solid #2d3140; border-radius:6px; font-size:0.82rem; background:#242836; color:#e2e5ed;">
+        </label>
         <button onclick="saveSettings()" style="padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.82rem; font-weight:500; background:#3b82f6; color:#fff;">Save</button>
         <div id="settings-msg" style="font-size:0.78rem;color:#22c55e;margin-top:8px"></div>
       </div>
@@ -633,6 +637,7 @@ async function loadSettingsValues() {
     const resp = await fetch('/api/settings');
     const s = await resp.json();
     document.getElementById('settings-triage').value = s.triage_confidence_threshold;
+    document.getElementById('settings-sync-interval').value = s.sync_interval_minutes;
     settingsLoaded = true;
   } catch (err) {
     console.warn('Failed to load settings:', err);
@@ -641,11 +646,13 @@ async function loadSettingsValues() {
 
 async function saveSettings() {
   const triage = parseFloat(document.getElementById('settings-triage').value);
+  const syncInterval = parseInt(document.getElementById('settings-sync-interval').value);
   const resp = await fetch('/api/settings', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       triage_confidence_threshold: triage,
+      sync_interval_minutes: syncInterval,
     }),
   });
   const msg = document.getElementById('settings-msg');
