@@ -23,23 +23,16 @@
   .tab-content { display: none; flex: 1; overflow: hidden; }
   .tab-content.active { display: flex; flex-direction: column; }
 
-  /* --- Centered column layout (review, audit, guidelines, prompts, settings) --- */
-  .centered { max-width: 720px; margin: 0 auto; padding: 12px; width: 100%; overflow-y: auto; flex: 1; }
-  .centered.wide { max-width: 960px; }
-
   /* --- Common styles --- */
   h1 { font-size: 1.4rem; margin-bottom: 10px; }
   .dashboard { background: #1a1d27; border: 1px solid #2d3140; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
-  .stats-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 12px; }
+  .stats-row { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px 12px; }
   .stat { text-align: center; }
   .stat b { display: block; font-size: 1.3rem; }
   .stat span { font-size: 0.78rem; color: #8b91a5; }
-  .card { background: #1a1d27; border: 1px solid #2d3140; border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+  .card { background: #1a1d27; border: 1px solid #2d3140; border-radius: 8px; padding: 12px; margin-bottom: 10px;
+          transition: background 0.15s, color 0.15s; }
   .source { font-size: 0.78rem; color: #8b91a5; margin-bottom: 6px; }
-  .stage-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.72rem;
-                 font-weight: 500; margin-bottom: 6px; }
-  .stage-triage { background: rgba(254, 243, 199, 0.12); color: #fbbf24; }
-  .stage-upkeep { background: rgba(237, 233, 254, 0.12); color: #a78bfa; }
   .content-preview { background: #242836; border-left: 3px solid #3b82f6; padding: 6px 10px;
                      font-size: 0.82rem; margin-bottom: 8px; border-radius: 4px;
                      white-space: pre-wrap; word-break: break-word; }
@@ -50,17 +43,9 @@
   .btn-reject { background: #ef4444; color: #fff; }
   .review-note { width: 100%; padding: 5px 8px; margin-bottom: 6px; background: #242836; border: 1px solid #2d3140;
                  border-radius: 6px; font-size: 0.82rem; color: #e2e5ed; box-sizing: border-box; }
-  .empty { text-align: center; padding: 32px; color: #8b91a5; }
+  .empty { text-align: center; padding: 32px; color: #4a4f5e; }
   .done { opacity: 0.4; pointer-events: none; }
 
-  /* --- Sub-tab buttons (review tab) --- */
-  .sub-tab-btn { padding: 6px 12px; border: 1px solid #2d3140; border-radius: 6px; background: #1a1d27;
-                 cursor: pointer; font-size: 0.82rem; margin-right: 6px; color: #8b91a5; }
-  .sub-tab-btn.active { background: #3b82f6; color: #fff; border-color: #3b82f6; }
-  .sub-tab-btn:hover:not(.active) { background: #242836; }
-
-  .failed-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.72rem;
-                  font-weight: 500; background: rgba(239, 68, 68, 0.15); color: #ef4444; margin-bottom: 6px; }
   .error-msg { background: rgba(239, 68, 68, 0.1); border-left: 3px solid #ef4444; padding: 6px 10px;
                font-size: 0.82rem; margin: 6px 0; border-radius: 4px; color: #fca5a5; }
   .event-id { font-family: monospace; font-size: 0.72rem; color: #8b91a5; }
@@ -89,7 +74,7 @@
   .detail-row { display: none; }
   .detail-row td { background: #242836; }
   .detail-content { padding: 6px; }
-  .detail-content pre { background: #0f1117; color: #e2e8f0; padding: 10px; border-radius: 6px;
+  .detail-content pre { background: #0f1117; color: #e2e5ed; padding: 10px; border-radius: 6px;
                          font-size: 0.78rem; overflow-x: auto; white-space: pre-wrap;
                          word-break: break-word; max-height: 400px; overflow-y: auto; }
   .payload-section { margin-top: 6px; }
@@ -117,13 +102,14 @@
   .tree li { margin: 1px 0; }
   .tree-dir > span { cursor: pointer; display: flex; align-items: center; gap: 4px;
                      padding: 3px 8px; border-radius: 4px; font-size: 0.82rem; font-weight: 500;
-                     color: #8b91a5; user-select: none; }
+                     color: #8b91a5; user-select: none; transition: background 0.15s, color 0.15s; }
   .tree-dir > span:hover { background: #242836; }
   .tree-dir.collapsed > ul { display: none; }
   .tree-dir > span::before { content: "\25B6"; font-size: 0.6rem; transition: transform 0.15s; display: inline-block; width: 12px; }
   .tree-dir:not(.collapsed) > span::before { transform: rotate(90deg); }
   .tree-file { padding: 3px 8px 3px 24px; border-radius: 4px; font-size: 0.82rem;
-               cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #8b91a5; }
+               cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #8b91a5;
+               transition: background 0.15s, color 0.15s; }
   .tree-file:hover { background: #242836; }
   .tree-file.active { background: #242836; color: #3b82f6; font-weight: 500; }
 
@@ -145,30 +131,16 @@
   .md hr { border: none; border-top: 1px solid #2d3140; margin: 12px 0; }
 
   /* --- Prompts tab --- */
-  .prompt-controls { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
-  .prompt-controls select { padding: 5px 10px; background: #242836; border: 1px solid #2d3140;
-                             border-radius: 6px; font-size: 0.82rem; color: #e2e5ed; }
-  .prompt-controls button { padding: 5px 12px; border: none; border-radius: 6px; cursor: pointer;
-                             font-size: 0.82rem; font-weight: 500; background: #3b82f6; color: #fff; }
   .prompt-textarea { width: 100%; min-height: 400px; padding: 10px; background: #242836;
                      border: 1px solid #2d3140; border-radius: 6px; font-family: monospace;
                      font-size: 0.82rem; color: #e2e5ed; resize: vertical; line-height: 1.5; }
 
-  /* --- Settings --- */
-  .settings-form { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
-  .settings-form label { flex: 1; min-width: 200px; }
-  .settings-form label span { font-size: 0.78rem; color: #8b91a5; display: block; margin-bottom: 4px; }
-  .settings-form input { width: 100%; padding: 5px 10px; background: #242836; border: 1px solid #2d3140;
-                          border-radius: 6px; font-size: 0.82rem; color: #e2e5ed; }
-  .settings-form button { padding: 5px 12px; border: none; border-radius: 6px; cursor: pointer;
-                           font-size: 0.82rem; font-weight: 500; background: #3b82f6; color: #fff; }
-
-  /* --- Dashboard split layout (future tasks) --- */
+  /* --- Dashboard split layout --- */
   .dashboard-split { display: flex; flex: 1; overflow: hidden; }
   .dashboard-left { flex: 0 0 55%; overflow-y: auto; padding: 12px; border-right: 1px solid #2d3140; }
   .dashboard-right { flex: 1; overflow-y: auto; padding: 12px; }
 
-  /* --- Config layout (future tasks) --- */
+  /* --- Config layout --- */
   .config-layout { display: flex; flex: 1; overflow: hidden; }
   .config-sidebar { width: 180px; min-width: 140px; background: #1a1d27; border-right: 1px solid #2d3140;
                     overflow-y: auto; padding: 12px 0; }
@@ -176,22 +148,29 @@
   .config-settings { width: 240px; min-width: 200px; background: #1a1d27; border-left: 1px solid #2d3140;
                      overflow-y: auto; padding: 16px; }
 
-  /* --- Prompt item (future tasks) --- */
-  .prompt-item { padding: 6px 12px; cursor: pointer; font-size: 0.82rem; color: #8b91a5; border-radius: 4px; }
+  /* --- Prompt item --- */
+  .prompt-item { padding: 6px 12px; cursor: pointer; font-size: 0.82rem; color: #8b91a5; border-radius: 4px;
+                 transition: background 0.15s, color 0.15s; }
   .prompt-item:hover { background: #242836; }
   .prompt-item.active { background: #242836; color: #3b82f6; font-weight: 500; }
 
-  /* --- Action badges (future tasks) --- */
+  /* --- Action badges --- */
   .action-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.72rem;
                   font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
   .action-badge-review { background: rgba(245, 158, 11, 0.15); color: #f59e0b; }
   .action-badge-failed { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
 
-  /* --- Guidelines pin (future tasks) --- */
+  /* --- Guidelines pin --- */
   .guidelines-pin { padding: 6px 12px; font-size: 0.82rem; color: #8b91a5; cursor: pointer;
                     border-bottom: 1px solid #2d3140; margin-bottom: 4px; }
   .guidelines-pin:hover { color: #e2e5ed; }
   .guidelines-pin.active { color: #3b82f6; font-weight: 500; }
+
+  /* --- Scrollbar (dark theme) --- */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #1a1d27; }
+  ::-webkit-scrollbar-thumb { background: #2d3140; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3a3f52; }
 </style>
 </head>
 <body>
@@ -318,13 +297,13 @@ async function loadStats() {
     const s = await resp.json();
     document.getElementById('review-dashboard').innerHTML = `
       <div class="stats-row">
-        <div class="stat"><b>${s.messages}</b><span>Messages</span></div>
-        <div class="stat"><b>${s.pending}</b><span>Pending</span></div>
-        <div class="stat"><b>${s.processing||0}</b><span>Processing</span></div>
-        <div class="stat"><b>${s.triaged}</b><span>Triaged</span></div>
-        <div class="stat"><b>${s.written}</b><span>Written</span></div>
-        <div class="stat"><b>${s.failed}</b><span>Failed</span></div>
-        <div class="stat"><b>${s.reviews_pending}</b><span>Reviews</span></div>
+        <div class="stat"><b>${esc(s.messages)}</b><span>Messages</span></div>
+        <div class="stat"><b>${esc(s.pending)}</b><span>Pending</span></div>
+        <div class="stat"><b>${esc(s.processing||0)}</b><span>Processing</span></div>
+        <div class="stat"><b>${esc(s.triaged)}</b><span>Triaged</span></div>
+        <div class="stat"><b>${esc(s.written)}</b><span>Written</span></div>
+        <div class="stat"><b>${esc(s.failed)}</b><span>Failed</span></div>
+        <div class="stat"><b>${esc(s.reviews_pending)}</b><span>Reviews</span></div>
       </div>`;
   } catch (err) {
     console.warn('Stats fetch failed:', err);
@@ -336,52 +315,56 @@ async function loadStats() {
 }
 
 async function loadActionItems() {
-  const [reviewsResp, failedResp] = await Promise.all([
-    fetch('/api/reviews'),
-    fetch('/api/events?status=failed&limit=100')
-  ]);
-  const reviews = await reviewsResp.json();
-  const failed = await failedResp.json();
-  const container = document.getElementById('action-items');
+  try {
+    const [reviewsResp, failedResp] = await Promise.all([
+      fetch('/api/reviews'),
+      fetch('/api/events?status=failed&limit=100')
+    ]);
+    const reviews = await reviewsResp.json();
+    const failed = await failedResp.json();
+    const container = document.getElementById('action-items');
 
-  if (!reviews.length && !failed.length) {
-    container.innerHTML = '<div class="empty">No action items.</div>';
-    return;
+    if (!reviews.length && !failed.length) {
+      container.innerHTML = '<div class="empty">No action items.</div>';
+      return;
+    }
+
+    let html = '';
+    reviews.forEach(item => {
+      const content = typeof item.content === 'string' ? JSON.parse(item.content) : item.content;
+      const contentStr = JSON.stringify(content, null, 2);
+      html += `
+      <div class="card" id="card-${item.id}">
+        <span class="action-badge action-badge-review">Review</span>
+        <div class="source">${esc(item.sender||'')} &mdash; ${esc(item.msg_date||'')} &mdash; ${esc(item.subject||'')}</div>
+        <div class="content-preview">${esc(contentStr)}</div>
+        <input type="text" id="note-${item.id}" class="review-note" placeholder="Notes (optional)">
+        <div class="actions">
+          <button class="btn-approve" onclick="doReviewAction(${item.id},'approve')">Approve</button>
+          <button class="btn-reject" onclick="doReviewAction(${item.id},'reject')">Reject</button>
+        </div>
+      </div>`;
+    });
+
+    failed.forEach(event => {
+      const payload = typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload;
+      const payloadStr = JSON.stringify(payload, null, 2);
+      html += `
+      <div class="card" id="failed-card-${event.id}">
+        <span class="action-badge action-badge-failed">Failed</span>
+        <div class="source">Event #${event.id} &mdash; <span class="event-id">${esc(event.type)}</span></div>
+        <div class="error-msg"><strong>Error:</strong> ${esc(event.error || 'Unknown error')}</div>
+        <div class="content-preview" style="max-height: 200px; overflow-y: auto;">${esc(payloadStr)}</div>
+        <div class="actions">
+          <button class="btn-approve" onclick="retryEvent(${event.id})">Retry</button>
+        </div>
+      </div>`;
+    });
+
+    container.innerHTML = html;
+  } catch (err) {
+    document.getElementById('action-items').innerHTML = '<div class="empty">Failed to load action items.</div>';
   }
-
-  let html = '';
-  reviews.forEach(item => {
-    const content = typeof item.content === 'string' ? JSON.parse(item.content) : item.content;
-    const contentStr = JSON.stringify(content, null, 2);
-    html += `
-    <div class="card" id="card-${item.id}">
-      <span class="action-badge action-badge-review">Review</span>
-      <div class="source">${esc(item.sender||'')} &mdash; ${esc(item.msg_date||'')} &mdash; ${esc(item.subject||'')}</div>
-      <div class="content-preview">${esc(contentStr)}</div>
-      <input type="text" id="note-${item.id}" class="review-note" placeholder="Notes (optional)">
-      <div class="actions">
-        <button class="btn-approve" onclick="doReviewAction(${item.id},'approve')">Approve</button>
-        <button class="btn-reject" onclick="doReviewAction(${item.id},'reject')">Reject</button>
-      </div>
-    </div>`;
-  });
-
-  failed.forEach(event => {
-    const payload = typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload;
-    const payloadStr = JSON.stringify(payload, null, 2);
-    html += `
-    <div class="card" id="failed-card-${event.id}">
-      <span class="action-badge action-badge-failed">Failed</span>
-      <div class="source">Event #${event.id} &mdash; <span class="event-id">${esc(event.type)}</span></div>
-      <div class="error-msg"><strong>Error:</strong> ${esc(event.error || 'Unknown error')}</div>
-      <div class="content-preview" style="max-height: 200px; overflow-y: auto;">${esc(payloadStr)}</div>
-      <div class="actions">
-        <button class="btn-approve" onclick="retryEvent(${event.id})">Retry</button>
-      </div>
-    </div>`;
-  });
-
-  container.innerHTML = html;
 }
 
 async function doReviewAction(id, action) {
