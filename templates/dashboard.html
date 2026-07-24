@@ -284,9 +284,8 @@
 /* ========== Global helpers ========== */
 function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
 
-let activeTab = 'review';
+let activeTab = 'dashboard';
 let pollTimer = null;
-let reviewSubTab = 'reviews';
 
 /* ========== Tab switching ========== */
 function switchTab(tab) {
@@ -300,32 +299,19 @@ function switchTab(tab) {
   document.getElementById('content-' + tab).classList.add('active');
 
   // Load data for the tab on first visit or switch
-  if (tab === 'review') {
+  if (tab === 'dashboard') {
     loadStats();
-    if (reviewSubTab === 'reviews') loadPending(); else loadFailed();
+    loadActionItems();
+    loadAuditEntries(0);
   } else if (tab === 'wiki') {
     loadWikiTree();
-  } else if (tab === 'events') {
-    loadAuditEntries(0);
-  } else if (tab === 'guidelines') {
-    loadGuidelines();
-  } else if (tab === 'prompts') {
+  } else if (tab === 'config') {
     loadPromptList();
-  } else if (tab === 'settings') {
     loadSettingsValues();
   }
 }
 
-/* ========== REVIEW TAB ========== */
-function showReviewSubTab(sub) {
-  reviewSubTab = sub;
-  document.getElementById('sub-tab-reviews').classList.toggle('active', sub === 'reviews');
-  document.getElementById('sub-tab-failed').classList.toggle('active', sub === 'failed');
-  document.getElementById('reviews-section').style.display = sub === 'reviews' ? 'block' : 'none';
-  document.getElementById('failed-section').style.display = sub === 'failed' ? 'block' : 'none';
-  if (sub === 'reviews') loadPending(); else loadFailed();
-}
-
+/* ========== DASHBOARD TAB ========== */
 async function loadStats() {
   try {
     const resp = await fetch('/api/stats');
@@ -344,34 +330,58 @@ async function loadStats() {
     console.warn('Stats fetch failed:', err);
   }
   if (pollTimer) clearTimeout(pollTimer);
-  if (activeTab === 'review') {
+  if (activeTab === 'dashboard') {
     pollTimer = setTimeout(loadStats, 10000);
   }
 }
 
-async function loadPending() {
-  const resp = await fetch('/api/reviews');
-  const items = await resp.json();
-  const container = document.getElementById('reviews-section');
-  if (!items.length) {
-    container.innerHTML = '<div class="empty">No pending reviews.</div>';
+async function loadActionItems() {
+  const [reviewsResp, failedResp] = await Promise.all([
+    fetch('/api/reviews'),
+    fetch('/api/events?status=failed&limit=100')
+  ]);
+  const reviews = await reviewsResp.json();
+  const failed = await failedResp.json();
+  const container = document.getElementById('action-items');
+
+  if (!reviews.length && !failed.length) {
+    container.innerHTML = '<div class="empty">No action items.</div>';
     return;
   }
-  container.innerHTML = items.map(item => {
+
+  let html = '';
+  reviews.forEach(item => {
     const content = typeof item.content === 'string' ? JSON.parse(item.content) : item.content;
     const contentStr = JSON.stringify(content, null, 2);
-    return `
+    html += `
     <div class="card" id="card-${item.id}">
+      <span class="action-badge action-badge-review">Review</span>
       <div class="source">${esc(item.sender||'')} &mdash; ${esc(item.msg_date||'')} &mdash; ${esc(item.subject||'')}</div>
-      <span class="stage-badge stage-${item.stage}">${esc(item.stage)}</span>
       <div class="content-preview">${esc(contentStr)}</div>
       <input type="text" id="note-${item.id}" class="review-note" placeholder="Notes (optional)">
       <div class="actions">
-        <button class="btn-approve" onclick="doReviewAction(${item.id},'approve')">Relevant info — Approve and process</button>
-        <button class="btn-reject" onclick="doReviewAction(${item.id},'reject')">Irrelevant info — Reject and discard</button>
+        <button class="btn-approve" onclick="doReviewAction(${item.id},'approve')">Approve</button>
+        <button class="btn-reject" onclick="doReviewAction(${item.id},'reject')">Reject</button>
       </div>
     </div>`;
-  }).join('');
+  });
+
+  failed.forEach(event => {
+    const payload = typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload;
+    const payloadStr = JSON.stringify(payload, null, 2);
+    html += `
+    <div class="card" id="failed-card-${event.id}">
+      <span class="action-badge action-badge-failed">Failed</span>
+      <div class="source">Event #${event.id} &mdash; <span class="event-id">${esc(event.type)}</span></div>
+      <div class="error-msg"><strong>Error:</strong> ${esc(event.error || 'Unknown error')}</div>
+      <div class="content-preview" style="max-height: 200px; overflow-y: auto;">${esc(payloadStr)}</div>
+      <div class="actions">
+        <button class="btn-approve" onclick="retryEvent(${event.id})">Retry</button>
+      </div>
+    </div>`;
+  });
+
+  container.innerHTML = html;
 }
 
 async function doReviewAction(id, action) {
@@ -382,35 +392,7 @@ async function doReviewAction(id, action) {
     body: JSON.stringify(body)});
   document.getElementById('card-' + id).classList.add('done');
   loadStats();
-  setTimeout(loadPending, 500);
-}
-
-async function loadFailed() {
-  const resp = await fetch('/api/events?status=failed&limit=100');
-  const items = await resp.json();
-  const container = document.getElementById('failed-section');
-  if (!items.length) {
-    container.innerHTML = '<div class="empty">No failed events.</div>';
-    return;
-  }
-  container.innerHTML = items.map(event => {
-    const payload = typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload;
-    const payloadStr = JSON.stringify(payload, null, 2);
-    return `
-    <div class="card" id="failed-card-${event.id}">
-      <div class="source">Event #${event.id} &mdash; <span class="event-id">${esc(event.type)}</span></div>
-      <span class="failed-badge">Failed</span>
-      <div class="error-msg"><strong>Error:</strong> ${esc(event.error || 'Unknown error')}</div>
-      <div style="font-size: 0.75rem; color: #666; margin: 8px 0;">
-        Created: ${esc(event.created_at || '')} |
-        Processed: ${esc(event.processed_at || '')}
-      </div>
-      <div class="content-preview" style="max-height: 200px; overflow-y: auto;">${esc(payloadStr)}</div>
-      <div class="actions">
-        <button class="btn-approve" onclick="retryEvent(${event.id})">Retry</button>
-      </div>
-    </div>`;
-  }).join('');
+  setTimeout(loadActionItems, 500);
 }
 
 async function retryEvent(eventId) {
@@ -427,7 +409,7 @@ async function retryEvent(eventId) {
       card.querySelector('.actions').innerHTML = '<span style="color: #22c55e;">Retrying...</span>';
     }
     loadStats();
-    setTimeout(() => showReviewSubTab('failed'), 1000);
+    setTimeout(loadActionItems, 1000);
   } catch (err) {
     alert('Error retrying event: ' + err.message);
   }
@@ -478,6 +460,7 @@ function clickWikiFile(el) {
   if (wikiActiveEl) wikiActiveEl.classList.remove('active');
   el.classList.add('active');
   wikiActiveEl = el;
+  document.getElementById('guidelines-pin').classList.remove('active');
 }
 
 async function loadWikiFile(path) {
@@ -499,7 +482,20 @@ async function loadWikiFile(path) {
   }
 }
 
-/* ========== AUDIT TAB ========== */
+async function loadGuidelinesInWiki() {
+  try {
+    const resp = await fetch('/api/guidelines');
+    const data = await resp.json();
+    document.getElementById('wiki-file-content').innerHTML =
+      '<div class="content-card"><div class="file-path">EMAIL_APPROVAL_GUIDELINES.md</div><div class="md">' + data.html + '</div></div>';
+    if (wikiActiveEl) { wikiActiveEl.classList.remove('active'); wikiActiveEl = null; }
+    document.getElementById('guidelines-pin').classList.add('active');
+  } catch (err) {
+    document.getElementById('wiki-file-content').innerHTML = '<div class="empty">Failed to load guidelines.</div>';
+  }
+}
+
+/* ========== EVENTS (audit) ========== */
 const AUDIT_PAGE_SIZE = 50;
 let auditOffset = 0;
 let useLocalTime = false;
@@ -575,52 +571,43 @@ function toggleAuditDetail(id) {
   row.style.display = row.style.display === 'table-row' ? 'none' : 'table-row';
 }
 
-/* ========== GUIDELINES TAB ========== */
-let guidelinesLoaded = false;
-
-async function loadGuidelines() {
-  if (guidelinesLoaded) return;
-  try {
-    const resp = await fetch('/api/guidelines');
-    const data = await resp.json();
-    document.getElementById('guidelines-content').innerHTML = '<div class="md">' + data.html + '</div>';
-    guidelinesLoaded = true;
-  } catch (err) {
-    document.getElementById('guidelines-content').innerHTML = '<div class="empty">Failed to load guidelines.</div>';
-  }
-}
-
-/* ========== PROMPTS TAB ========== */
+/* ========== CONFIG TAB: Prompts ========== */
 let promptListLoaded = false;
+let activePromptEl = null;
 
 async function loadPromptList() {
   if (promptListLoaded) return;
   try {
     const resp = await fetch('/api/prompts');
     const names = await resp.json();
-    const sel = document.getElementById('prompt-select');
-    names.forEach(name => {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = name;
-      sel.appendChild(opt);
-    });
+    const container = document.getElementById('prompt-list');
+    container.innerHTML = names.map(name =>
+      `<div class="prompt-item" data-name="${esc(name)}" onclick="clickPrompt(this)">${esc(name)}</div>`
+    ).join('');
     promptListLoaded = true;
   } catch (err) {
     console.warn('Failed to load prompts:', err);
   }
 }
 
-async function loadPrompt() {
-  const name = document.getElementById('prompt-select').value;
+function clickPrompt(el) {
+  const name = el.dataset.name;
+  if (activePromptEl) activePromptEl.classList.remove('active');
+  el.classList.add('active');
+  activePromptEl = el;
+  document.getElementById('prompt-header').textContent = name;
+  loadPromptByName(name);
+}
+
+async function loadPromptByName(name) {
   const editor = document.getElementById('prompt-editor');
   const msg = document.getElementById('prompt-msg');
   msg.textContent = '';
-  if (!name) { editor.value = ''; return; }
   try {
     const resp = await fetch('/api/prompts/' + encodeURIComponent(name));
     const data = await resp.json();
     editor.value = data.content;
+    editor.dataset.currentName = name;
   } catch (err) {
     editor.value = '';
     msg.textContent = 'Failed to load prompt.';
@@ -629,8 +616,9 @@ async function loadPrompt() {
 }
 
 async function savePrompt() {
-  const name = document.getElementById('prompt-select').value;
-  const content = document.getElementById('prompt-editor').value;
+  const editor = document.getElementById('prompt-editor');
+  const name = editor.dataset.currentName;
+  const content = editor.value;
   const msg = document.getElementById('prompt-msg');
   if (!name) { msg.textContent = 'Select a prompt first.'; msg.style.color = '#ef4444'; return; }
   try {
@@ -640,20 +628,20 @@ async function savePrompt() {
       body: JSON.stringify({content}),
     });
     if (resp.ok) {
-      msg.textContent = 'Prompt saved.';
+      msg.textContent = 'Saved.';
       msg.style.color = '#22c55e';
     } else {
-      msg.textContent = 'Failed to save prompt.';
+      msg.textContent = 'Failed to save.';
       msg.style.color = '#ef4444';
     }
   } catch (err) {
-    msg.textContent = 'Error saving prompt.';
+    msg.textContent = 'Error saving.';
     msg.style.color = '#ef4444';
   }
   setTimeout(() => { msg.textContent = ''; }, 3000);
 }
 
-/* ========== SETTINGS TAB ========== */
+/* ========== CONFIG TAB: Settings ========== */
 let settingsLoaded = false;
 
 async function loadSettingsValues() {
@@ -710,7 +698,8 @@ async function triggerUpkeep() {
 
 /* ========== Initial load ========== */
 loadStats();
-loadPending();
+loadActionItems();
+loadAuditEntries(0);
 </script>
 </body>
 </html>
