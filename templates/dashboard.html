@@ -167,7 +167,7 @@
 <div class="tab-bar">
   <button class="active" onclick="switchTab('review')" id="tab-review">Review</button>
   <button onclick="switchTab('wiki')" id="tab-wiki">Wiki</button>
-  <button onclick="switchTab('audit')" id="tab-audit">Audit</button>
+  <button onclick="switchTab('events')" id="tab-events">Events</button>
   <button onclick="switchTab('guidelines')" id="tab-guidelines">Guidelines</button>
   <button onclick="switchTab('prompts')" id="tab-prompts">Prompts</button>
   <button onclick="switchTab('settings')" id="tab-settings">Settings</button>
@@ -200,9 +200,9 @@
 </div>
 
 <!-- ===== AUDIT TAB ===== -->
-<div class="tab-content" id="content-audit">
+<div class="tab-content" id="content-events">
   <div class="centered wide">
-    <h1>Audit Log</h1>
+    <h1>Events</h1>
     <div class="filters">
       <select id="f-action">
         <option value="">All actions</option>
@@ -293,7 +293,7 @@ function switchTab(tab) {
     if (reviewSubTab === 'reviews') loadPending(); else loadFailed();
   } else if (tab === 'wiki') {
     loadWikiTree();
-  } else if (tab === 'audit') {
+  } else if (tab === 'events') {
     loadAuditEntries(0);
   } else if (tab === 'guidelines') {
     loadGuidelines();
