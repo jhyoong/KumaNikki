@@ -198,26 +198,43 @@
 
 <!-- Tab bar -->
 <div class="tab-bar">
-  <button class="active" onclick="switchTab('review')" id="tab-review">Review</button>
+  <button class="active" onclick="switchTab('dashboard')" id="tab-dashboard">Dashboard</button>
   <button onclick="switchTab('wiki')" id="tab-wiki">Wiki</button>
-  <button onclick="switchTab('events')" id="tab-events">Events</button>
-  <button onclick="switchTab('guidelines')" id="tab-guidelines">Guidelines</button>
-  <button onclick="switchTab('prompts')" id="tab-prompts">Prompts</button>
-  <button onclick="switchTab('settings')" id="tab-settings">Settings</button>
+  <button onclick="switchTab('config')" id="tab-config">Config</button>
 </div>
 
-<!-- ===== REVIEW TAB ===== -->
-<div class="tab-content active" id="content-review">
-  <div class="centered">
-    <h1>Review</h1>
-    <div class="dashboard" id="review-dashboard"></div>
-    <div style="margin-bottom: 12px; display: flex; gap: 8px; align-items: center;">
-      <button class="sub-tab-btn active" id="sub-tab-reviews" onclick="showReviewSubTab('reviews')">Pending Reviews</button>
-      <button class="sub-tab-btn" id="sub-tab-failed" onclick="showReviewSubTab('failed')">Failed Events</button>
-      <button id="btn-upkeep" onclick="triggerUpkeep()" style="margin-left:auto; padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.85rem; font-weight:500; background:#8b5cf6; color:#fff;">Run Upkeep</button>
+<!-- ===== DASHBOARD TAB ===== -->
+<div class="tab-content active" id="content-dashboard">
+  <div class="dashboard" id="review-dashboard" style="margin: 12px; border-radius: 10px;"></div>
+  <div class="dashboard-split">
+    <div class="dashboard-left">
+      <h2 style="font-size: 1rem; margin-bottom: 10px; color: #e2e5ed;">Action Items</h2>
+      <div id="action-items"></div>
+      <div style="margin-top: 12px;">
+        <button id="btn-upkeep" onclick="triggerUpkeep()" style="width:100%; padding:8px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.82rem; font-weight:500; background:#8b5cf6; color:#fff;">Run Upkeep</button>
+      </div>
     </div>
-    <div id="reviews-section"></div>
-    <div id="failed-section" style="display:none"></div>
+    <div class="dashboard-right">
+      <h2 style="font-size: 1rem; margin-bottom: 10px; color: #e2e5ed;">Events</h2>
+      <div class="filters">
+        <select id="f-action">
+          <option value="">All actions</option>
+          <option value="triage">Triage</option>
+          <option value="wiki_write">Wiki Write</option>
+          <option value="guidelines_update">Guidelines Update</option>
+        </select>
+        <select id="f-source">
+          <option value="">All sources</option>
+          <option value="batch">Batch</option>
+          <option value="webhook">Webhook</option>
+          <option value="user">User</option>
+        </select>
+        <button onclick="loadAuditEntries(0)">Filter</button>
+        <button class="tz-toggle" id="tz-toggle" onclick="toggleTimezone()">UTC</button>
+      </div>
+      <div id="audit-table"></div>
+      <div class="pagination" id="audit-pagination"></div>
+    </div>
   </div>
 </div>
 
@@ -225,6 +242,7 @@
 <div class="tab-content" id="content-wiki">
   <div class="wiki-layout">
     <div class="wiki-sidebar">
+      <div class="guidelines-pin" id="guidelines-pin" onclick="loadGuidelinesInWiki()">Guidelines</div>
       <div class="tree" id="wiki-tree"></div>
     </div>
     <div class="wiki-content" id="wiki-file-content">
@@ -233,71 +251,31 @@
   </div>
 </div>
 
-<!-- ===== EVENTS TAB ===== -->
-<div class="tab-content" id="content-events">
-  <div class="centered wide">
-    <h1>Events</h1>
-    <div class="filters">
-      <select id="f-action">
-        <option value="">All actions</option>
-        <option value="triage">Triage</option>
-        <option value="wiki_write">Wiki Write</option>
-        <option value="guidelines_update">Guidelines Update</option>
-      </select>
-      <select id="f-source">
-        <option value="">All sources</option>
-        <option value="batch">Batch</option>
-        <option value="webhook">Webhook</option>
-        <option value="user">User</option>
-      </select>
-      <button onclick="loadAuditEntries(0)">Filter</button>
-      <button class="tz-toggle" id="tz-toggle" onclick="toggleTimezone()">UTC</button>
+<!-- ===== CONFIG TAB ===== -->
+<div class="tab-content" id="content-config">
+  <div class="config-layout">
+    <div class="config-sidebar">
+      <h3 style="font-size: 0.82rem; color: #8b91a5; padding: 0 12px 8px; text-transform: uppercase; letter-spacing: 0.5px;">Prompts</h3>
+      <div id="prompt-list"></div>
     </div>
-    <div id="audit-table"></div>
-    <div class="pagination" id="audit-pagination"></div>
-  </div>
-</div>
-
-<!-- ===== GUIDELINES TAB ===== -->
-<div class="tab-content" id="content-guidelines">
-  <div class="centered">
-    <h1>Email Approval Guidelines</h1>
-    <div class="card" id="guidelines-content">
-      <div class="empty">Loading...</div>
-    </div>
-  </div>
-</div>
-
-<!-- ===== PROMPTS TAB ===== -->
-<div class="tab-content" id="content-prompts">
-  <div class="centered">
-    <h1>Prompt Templates</h1>
-    <div class="card">
-      <div class="prompt-controls">
-        <select id="prompt-select" onchange="loadPrompt()">
-          <option value="">-- Select a prompt --</option>
-        </select>
-        <button onclick="savePrompt()">Save</button>
-      </div>
+    <div class="config-editor">
+      <h2 id="prompt-header" style="font-size: 1rem; margin-bottom: 10px; color: #e2e5ed;">Select a prompt</h2>
       <textarea class="prompt-textarea" id="prompt-editor" placeholder="Select a prompt to edit..."></textarea>
-      <div id="prompt-msg" style="font-size:0.8rem;margin-top:8px"></div>
-    </div>
-  </div>
-</div>
-
-<!-- ===== SETTINGS TAB ===== -->
-<div class="tab-content" id="content-settings">
-  <div class="centered">
-    <h1>Settings</h1>
-    <div class="card">
-      <div class="settings-form">
-        <label>
-          <span>Triage Confidence Threshold</span>
-          <input type="number" id="settings-triage" min="0" max="1" step="0.05">
-        </label>
-        <button onclick="saveSettings()">Save</button>
+      <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center;">
+        <button onclick="savePrompt()" style="padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.82rem; font-weight:500; background:#3b82f6; color:#fff;">Save</button>
+        <span id="prompt-msg" style="font-size:0.78rem"></span>
       </div>
-      <div id="settings-msg" style="font-size:0.8rem;color:#22c55e;margin-top:8px"></div>
+    </div>
+    <div class="config-settings">
+      <h3 style="font-size: 0.82rem; color: #8b91a5; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Settings</h3>
+      <div class="card">
+        <label style="display:block; margin-bottom: 8px;">
+          <span style="font-size: 0.78rem; color: #8b91a5; display: block; margin-bottom: 4px;">Triage Confidence Threshold</span>
+          <input type="number" id="settings-triage" min="0" max="1" step="0.05" style="width:100%; padding:6px 8px; border:1px solid #2d3140; border-radius:6px; font-size:0.82rem; background:#242836; color:#e2e5ed;">
+        </label>
+        <button onclick="saveSettings()" style="padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.82rem; font-weight:500; background:#3b82f6; color:#fff;">Save</button>
+        <div id="settings-msg" style="font-size:0.78rem;color:#22c55e;margin-top:8px"></div>
+      </div>
     </div>
   </div>
 </div>
