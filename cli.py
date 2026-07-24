@@ -120,18 +120,43 @@ def cmd_start():
     import threading
     import time
     import config
+    import sync
     import event_loop
-    import webhook
     import web
     from store import Store
 
     store = Store(config.STATE_DIR)
     print("=== KumaNikki ===\n")
 
-    # Webhook listener thread (JMAP EventSource)
-    print("Starting EventSource listener...")
-    webhook_thread = threading.Thread(target=webhook.listen, args=(store,), daemon=True)
-    webhook_thread.start()
+    sync_lock = threading.Lock()
+
+    def sync_poll():
+        while True:
+            interval = config.SYNC_INTERVAL_MINUTES
+            val = store.get_state("sync_interval_minutes")
+            if val:
+                try:
+                    interval = int(val)
+                except ValueError:
+                    pass
+
+            try:
+                if sync_lock.acquire(blocking=False):
+                    try:
+                        result = sync.sync_and_create_events(store, source="poll")
+                        if result["fetched"] or result["events_created"]:
+                            print(f"[poll] Synced {result['fetched']} new, {result['events_created']} events created")
+                        event_loop.run_loop(store)
+                    finally:
+                        sync_lock.release()
+            except Exception as e:
+                print(f"[poll] Error: {e}")
+
+            time.sleep(interval * 60)
+
+    print(f"Starting sync poller (every {config.SYNC_INTERVAL_MINUTES}m)...")
+    poll_thread = threading.Thread(target=sync_poll, daemon=True)
+    poll_thread.start()
 
     # Upkeep scheduler thread
     interval_hours = config.UPKEEP_INTERVAL_HOURS
@@ -149,7 +174,7 @@ def cmd_start():
     upkeep_thread = threading.Thread(target=upkeep_scheduler, daemon=True)
     upkeep_thread.start()
 
-    # Web UI with background event processor (main thread)
+    # Web UI (main thread)
     print(f"Starting web UI on port {config.WEB_PORT}...")
     web.main()
 
