@@ -1,25 +1,76 @@
+import re
 from pathlib import Path
 
 import yaml
 
 _RESERVED = {"index.md", "log.md"}
 
+# Frontmatter delimiters must each occupy a line of their own. Matching a bare
+# "---" substring would truncate the block at a value like "Q3 --- final".
+_OPEN_RE = re.compile(r"---[ \t]*\r?\n")
+_CLOSE_RE = re.compile(r"^---[ \t]*\r?$", re.M)
+
+
+class FrontmatterError(Exception):
+    """A page has a frontmatter block that is not parseable as YAML."""
+
 
 def parse_frontmatter(path: Path) -> dict | None:
-    text = path.read_text(encoding="utf-8")
-    if not text.startswith("---"):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    opening = _OPEN_RE.match(text)
+    if opening is None:
         return None
-    end = text.find("---", 3)
-    if end == -1:
+    closing = _CLOSE_RE.search(text, opening.end())
+    if closing is None:
         return None
-    fm = yaml.safe_load(text[3:end])
+    try:
+        fm = yaml.safe_load(text[opening.end():closing.start()])
+    except yaml.YAMLError as e:
+        raise FrontmatterError(
+            f"{path.name}: invalid YAML frontmatter: {e}"
+        ) from e
     if not isinstance(fm, dict):
         return None
     return fm
 
 
+def _parse_or_skip(path: Path) -> dict | None:
+    """parse_frontmatter, treating unparseable YAML as 'nothing to see'.
+
+    validate_page already reports broken YAML, so the duplicate detector
+    stays quiet about it rather than aborting the whole scan.
+    """
+    try:
+        return parse_frontmatter(path)
+    except FrontmatterError:
+        return None
+
+
+def _iter_source_resources(fm: dict):
+    """Yield usable source resource strings, skipping malformed entries."""
+    sources = fm.get("sources")
+    if not isinstance(sources, list):
+        return
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        resource = src.get("resource")
+        if isinstance(resource, str) and resource:
+            yield resource
+
+
+def _display_path(path: Path, base: Path) -> str:
+    try:
+        return str(path.relative_to(base))
+    except ValueError:
+        return str(path)
+
+
 def validate_page(path: Path) -> list[str]:
-    fm = parse_frontmatter(path)
+    try:
+        fm = parse_frontmatter(path)
+    except FrontmatterError as e:
+        return [str(e)]
     if fm is None:
         return [f"{path.name}: missing YAML frontmatter"]
 
@@ -55,7 +106,7 @@ def validate_wiki_dir(
     if only_files is not None:
         targets = only_files
     else:
-        targets = sorted(wiki_dir.rglob("*.md"))
+        targets = [p for p in sorted(wiki_dir.rglob("*.md")) if p.is_file()]
 
     for path in targets:
         if path.name in _RESERVED:
@@ -67,43 +118,51 @@ def validate_wiki_dir(
 def detect_duplicate_sources(
     wiki_dir: Path, new_files: list[Path]
 ) -> list[str]:
-    all_pages = sorted(wiki_dir.rglob("*.md"))
-    source_index: dict[str, list[tuple[Path, str]]] = {}
+    # Callers mix relative (config.WIKI_PATH) and absolute paths; normalise so
+    # relative_to and the self-exclusion check below both work.
+    wiki_dir = Path(wiki_dir).resolve()
+    targets = [Path(f).resolve() for f in new_files]
 
-    for page in all_pages:
-        if page.name in _RESERVED:
+    source_index: dict[str, list[tuple[Path, str]]] = {}
+    for page in sorted(wiki_dir.rglob("*.md")):
+        if page.name in _RESERVED or not page.is_file():
             continue
-        fm = parse_frontmatter(page)
+        fm = _parse_or_skip(page)
         if not fm:
             continue
         page_type = fm.get("type", "")
-        for src in fm.get("sources", []):
-            resource = src.get("resource", "")
-            if resource:
-                source_index.setdefault(resource, []).append((page, page_type))
+        for resource in _iter_source_resources(fm):
+            source_index.setdefault(resource, []).append((page, page_type))
 
     duplicates = []
-    for new_file in new_files:
+    seen = set()
+    for new_file in targets:
         if new_file.name in _RESERVED:
             continue
-        fm = parse_frontmatter(new_file)
+        fm = _parse_or_skip(new_file)
         if not fm:
             continue
         new_type = fm.get("type", "")
-        for src in fm.get("sources", []):
-            resource = src.get("resource", "")
-            if not resource:
-                continue
-            matches = source_index.get(resource, [])
-            for existing_path, existing_type in matches:
-                if existing_path == new_file:
+        if not new_type:
+            continue
+        for resource in _iter_source_resources(fm):
+            for existing_path, existing_type in source_index.get(resource, []):
+                if existing_path == new_file or existing_type != new_type:
                     continue
-                if existing_type == new_type:
-                    rel_new = new_file.relative_to(wiki_dir)
-                    rel_existing = existing_path.relative_to(wiki_dir)
-                    duplicates.append(
-                        f"Duplicate source '{resource}': "
-                        f"{rel_new} overlaps with {rel_existing} "
-                        f"(both type '{new_type}')"
-                    )
+                # One message per unordered pair: both sides may be in
+                # new_files, and a page may list the same resource twice.
+                # Key on paths, not formatted strings, so the common
+                # already-seen case costs no path formatting.
+                key = (resource, frozenset({new_file, existing_path}),
+                       str(new_type))
+                if key in seen:
+                    continue
+                seen.add(key)
+                rel_new = _display_path(new_file, wiki_dir)
+                rel_existing = _display_path(existing_path, wiki_dir)
+                duplicates.append(
+                    f"Duplicate source '{resource}': "
+                    f"{rel_new} overlaps with {rel_existing} "
+                    f"(both type '{new_type}')"
+                )
     return duplicates

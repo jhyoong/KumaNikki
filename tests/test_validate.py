@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 import validate
 
@@ -203,3 +205,342 @@ class TestDetectDuplicateSources:
             wiki, new_files=[wiki / "b.md"]
         )
         assert dupes == []
+
+
+# --- Helpers for hardening tests -------------------------------------------
+
+_GOOD_GEN = "generated: { by: kumanikki/gohome, at: '2026-07-25T10:00:00Z' }\n"
+
+# YAML that PyYAML cannot parse at all.
+_BROKEN_YAML = "type: [unclosed\n"
+
+
+def _write(path, frontmatter_yaml, body="# Content\n"):
+    """Write a page with a raw frontmatter block, which may be malformed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\n{frontmatter_yaml}---\n{body}")
+    return path
+
+
+def _write_dupe_page(path, resource, page_type="Record"):
+    return _write(path, (
+        f"type: {page_type}\n"
+        + _GOOD_GEN
+        + "sources:\n"
+        f"  - id: src1\n"
+        f"    resource: '{resource}'\n"
+    ))
+
+
+class TestMalformedSourcesDoNotCrash:
+    """detect_duplicate_sources must tolerate anything an LLM writes."""
+
+    @pytest.mark.parametrize("bad_sources", [
+        pytest.param("sources:\n", id="null"),
+        pytest.param("sources:\n  - just-a-bare-string\n", id="bare_string"),
+        pytest.param("sources:\n  id: src1\n  resource: 'email:x'\n",
+                     id="mapping_not_list"),
+        pytest.param("sources: 'email:x'\n", id="scalar_not_list"),
+        pytest.param("sources:\n  - id: src1\n    resource: { a: 1 }\n",
+                     id="dict_resource"),
+        pytest.param("sources:\n  - id: src1\n    resource: [1, 2]\n",
+                     id="list_resource"),
+        pytest.param("sources:\n  - id: src1\n    resource: ''\n",
+                     id="empty_resource"),
+        pytest.param("sources:\n  - id: src1\n    title: no resource key\n",
+                     id="missing_resource"),
+    ])
+    def test_malformed_sources_no_crash(self, tmp_path, bad_sources):
+        wiki = tmp_path / "wiki"
+        bad = _write(wiki / "bad.md", "type: Record\n" + _GOOD_GEN + bad_sources)
+        good = _write_dupe_page(wiki / "good.md", "email:2026-07-20/abc")
+
+        # Neither direction may raise.
+        assert validate.detect_duplicate_sources(wiki, new_files=[good]) == []
+        assert validate.detect_duplicate_sources(wiki, new_files=[bad]) == []
+
+    def test_bad_page_does_not_poison_index(self, tmp_path):
+        """One unhashable resource on disk must not break other detections."""
+        wiki = tmp_path / "wiki"
+        _write(wiki / "bad.md", (
+            "type: Record\n" + _GOOD_GEN
+            + "sources:\n  - id: src1\n    resource: { unhashable: 1 }\n"
+        ))
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        b = _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+
+        dupes = validate.detect_duplicate_sources(wiki, new_files=[b])
+        assert len(dupes) == 1
+        assert "a.md" in dupes[0] and "b.md" in dupes[0]
+
+
+class TestBrokenYaml:
+    def test_parse_frontmatter_raises_frontmatter_error(self, tmp_path):
+        page = _write(tmp_path / "bad.md", _BROKEN_YAML)
+        with pytest.raises(validate.FrontmatterError) as exc:
+            validate.parse_frontmatter(page)
+        assert "bad.md" in str(exc.value)
+
+    def test_validate_page_reports_not_raises(self, tmp_path):
+        page = _write(tmp_path / "bad.md", _BROKEN_YAML)
+        errors = validate.validate_page(page)
+        assert len(errors) == 1
+        assert "bad.md" in errors[0]
+        assert "invalid YAML" in errors[0]
+        # Must NOT claim the frontmatter is absent -- it plainly is not.
+        assert "missing YAML frontmatter" not in errors[0]
+
+    def test_validate_wiki_dir_reports_bad_and_keeps_going(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write(wiki / "bad.md", _BROKEN_YAML)
+        _write(wiki / "good.md", "type: Profile\n" + _GOOD_GEN)
+        _write(wiki / "alsobad.md", "type: Profile\n")  # missing generated
+
+        errors = validate.validate_wiki_dir(wiki)
+        assert any("bad.md" in e and "invalid YAML" in e for e in errors)
+        # The valid page after the broken one is still validated (no abort).
+        assert any("alsobad.md" in e and "generated" in e for e in errors)
+        assert not any("good.md" in e for e in errors)
+
+    def test_detect_duplicate_sources_skips_broken_page(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write(wiki / "broken.md", _BROKEN_YAML)
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        b = _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+
+        dupes = validate.detect_duplicate_sources(wiki, new_files=[b])
+        assert len(dupes) == 1
+
+    def test_broken_new_file_is_skipped(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        broken = _write(wiki / "broken.md", _BROKEN_YAML)
+        assert validate.detect_duplicate_sources(wiki, new_files=[broken]) == []
+
+
+class TestDelimiterAnchoring:
+    def test_inline_dashes_in_value(self, tmp_path):
+        """A '---' inside a value must not terminate the frontmatter."""
+        page = _write(tmp_path / "test.md", (
+            "type: Profile\n"
+            "title: Q3 --- final report\n"
+            + _GOOD_GEN
+        ))
+        fm = validate.parse_frontmatter(page)
+        assert fm["title"] == "Q3 --- final report"
+        assert fm["generated"]["by"] == "kumanikki/gohome"
+        # The killer symptom: falsely reporting a field that IS present.
+        assert validate.validate_page(page) == []
+
+    def test_dashes_inside_block_scalar(self, tmp_path):
+        page = _write(tmp_path / "test.md", (
+            "type: Profile\n"
+            "note: |\n"
+            "  ---\n"
+            "  still in the block\n"
+            + _GOOD_GEN
+        ))
+        fm = validate.parse_frontmatter(page)
+        assert fm["generated"]["at"] == "2026-07-25T10:00:00Z"
+        assert validate.validate_page(page) == []
+
+    def test_unterminated_frontmatter(self, tmp_path):
+        page = tmp_path / "test.md"
+        page.write_text("---\ntype: Profile\n# no closing delimiter\n")
+        assert validate.parse_frontmatter(page) is None
+
+    def test_body_horizontal_rule_ignored(self, tmp_path):
+        page = _write(
+            tmp_path / "test.md",
+            "type: Profile\n" + _GOOD_GEN,
+            body="# Content\n\nSection\n\n---\n\nMore.\n",
+        )
+        fm = validate.parse_frontmatter(page)
+        assert fm["type"] == "Profile"
+        assert validate.validate_page(page) == []
+
+    def test_leading_horizontal_rule_is_not_frontmatter(self, tmp_path):
+        """A body starting with a long rule must not look like a delimiter."""
+        page = tmp_path / "test.md"
+        page.write_text("-----------\n# Heading\n-----------\n")
+        assert validate.parse_frontmatter(page) is None
+
+    def test_crlf_frontmatter(self, tmp_path):
+        page = tmp_path / "test.md"
+        page.write_text(
+            "---\r\n"
+            "type: Profile\r\n"
+            "generated: { by: kumanikki/gohome, at: '2026-07-25T10:00:00Z' }\r\n"
+            "---\r\n"
+            "# Content\r\n"
+        )
+        fm = validate.parse_frontmatter(page)
+        assert fm["type"] == "Profile"
+        assert validate.validate_page(page) == []
+
+    def test_trailing_whitespace_on_delimiter(self, tmp_path):
+        page = tmp_path / "test.md"
+        page.write_text(
+            "---\n"
+            "type: Profile\n"
+            + _GOOD_GEN
+            + "---   \n"
+            "# Content\n"
+        )
+        fm = validate.parse_frontmatter(page)
+        assert fm["type"] == "Profile"
+
+
+class TestDuplicateReportShape:
+    def test_both_files_new_reports_once(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        a = _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        b = _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+        dupes = validate.detect_duplicate_sources(wiki, new_files=[a, b])
+        assert len(dupes) == 1
+
+    def test_repeated_resource_within_one_page_reports_once(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        b = _write(wiki / "b.md", (
+            "type: Record\n" + _GOOD_GEN
+            + "sources:\n"
+            "  - id: src1\n"
+            "    resource: 'email:2026-07-20/abc'\n"
+            "  - id: src2\n"
+            "    resource: 'email:2026-07-20/abc'\n"
+        ))
+        dupes = validate.detect_duplicate_sources(wiki, new_files=[b])
+        assert len(dupes) == 1
+
+    def test_many_pages_does_not_blow_up(self, tmp_path):
+        """N pages sharing a resource must yield pair-count, not N*(N-1)."""
+        wiki = tmp_path / "wiki"
+        pages = [
+            _write_dupe_page(wiki / f"p{i}.md", "email:2026-07-20/abc")
+            for i in range(10)
+        ]
+        dupes = validate.detect_duplicate_sources(wiki, new_files=pages)
+        assert len(dupes) == 10 * 9 // 2
+
+    def test_untyped_pages_not_reported(self, tmp_path):
+        """Two pages both lacking 'type' must not report (both type '')."""
+        wiki = tmp_path / "wiki"
+        for name in ("a.md", "b.md"):
+            _write(wiki / name, (
+                _GOOD_GEN
+                + "sources:\n  - id: src1\n    resource: 'email:x/abc'\n"
+            ))
+        dupes = validate.detect_duplicate_sources(wiki, new_files=[wiki / "b.md"])
+        assert dupes == []
+
+    def test_ordering_is_deterministic(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        for i in range(5):
+            _write_dupe_page(wiki / f"p{i}.md", f"email:2026-07-2{i}/x")
+        _write_dupe_page(wiki / "dupe.md", "email:2026-07-23/x")
+        news = sorted(wiki.glob("*.md"))
+        first = validate.detect_duplicate_sources(wiki, new_files=news)
+        second = validate.detect_duplicate_sources(wiki, new_files=news)
+        assert first == second
+
+
+class TestPathNormalization:
+    def test_relative_wiki_dir_absolute_new_files(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        b = _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+        dupes = validate.detect_duplicate_sources(
+            Path("wiki"), new_files=[b.resolve()]
+        )
+        assert len(dupes) == 1
+        assert "a.md" in dupes[0] and "b.md" in dupes[0]
+
+    def test_absolute_wiki_dir_relative_new_files(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+        dupes = validate.detect_duplicate_sources(
+            wiki, new_files=[Path("wiki/b.md")]
+        )
+        assert len(dupes) == 1
+
+    def test_page_does_not_duplicate_itself(self, tmp_path, monkeypatch):
+        """Mixed path forms must not defeat the self-exclusion check."""
+        monkeypatch.chdir(tmp_path)
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "only.md", "email:2026-07-20/abc")
+        assert validate.detect_duplicate_sources(
+            Path("wiki"), new_files=[(wiki / "only.md").resolve()]
+        ) == []
+        assert validate.detect_duplicate_sources(
+            wiki, new_files=[Path("wiki/only.md")]
+        ) == []
+
+
+class TestFilesystemRobustness:
+    def test_non_utf8_file_does_not_abort_scan(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "binary.md").write_bytes(b"---\ntype: \xff\xfe Profile\n---\n")
+        _write(wiki / "alsobad.md", "type: Profile\n")  # missing generated
+        errors = validate.validate_wiki_dir(wiki)
+        assert any("alsobad.md" in e for e in errors)
+
+    def test_directory_named_md_is_skipped(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "notes.md").mkdir(parents=True)
+        _write(wiki / "good.md", "type: Profile\n" + _GOOD_GEN)
+        assert validate.validate_wiki_dir(wiki) == []
+        assert validate.detect_duplicate_sources(wiki, new_files=[]) == []
+
+
+# A shared corpus of frontmatter that an LLM might plausibly emit badly.
+_HOSTILE = [
+    "",
+    "type: Profile\n",
+    _BROKEN_YAML,
+    "type: [unclosed\ngenerated: {\n",
+    "sources:\n",
+    "sources: null\n",
+    "sources: 'a string'\n",
+    "sources:\n  - null\n",
+    "sources:\n  - 42\n",
+    "sources:\n  - id: x\n    resource: null\n",
+    "sources:\n  - id: x\n    resource: {a: [1, 2]}\n",
+    "sources:\n  - [nested, list]\n",
+    "type: {a: 1}\n" + _GOOD_GEN,
+    "type: Profile\ngenerated: 'not a mapping'\n",
+    "type: Profile\ngenerated: []\n",
+    "type: Profile\ntitle: has --- inline\n",
+    "- just\n- a\n- list\n",
+    "just a scalar\n",
+    "type: Profile\nnote: |\n  ---\n",
+]
+
+
+class TestNeverRaisesOnHostileInput:
+    @pytest.mark.parametrize("fm", _HOSTILE, ids=range(len(_HOSTILE)))
+    def test_validate_page_never_raises(self, tmp_path, fm):
+        page = _write(tmp_path / "test.md", fm)
+        result = validate.validate_page(page)
+        assert isinstance(result, list)
+        assert all(isinstance(e, str) for e in result)
+
+    @pytest.mark.parametrize("fm", _HOSTILE, ids=range(len(_HOSTILE)))
+    def test_detect_duplicate_sources_never_raises(self, tmp_path, fm):
+        wiki = tmp_path / "wiki"
+        page = _write(wiki / "hostile.md", fm)
+        # Also present: a well-formed pair, which must still be detected.
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        b = _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+        result = validate.detect_duplicate_sources(wiki, new_files=[page, b])
+        assert isinstance(result, list)
+        assert len(result) == 1
+
+    @pytest.mark.parametrize("fm", _HOSTILE, ids=range(len(_HOSTILE)))
+    def test_validate_wiki_dir_never_raises(self, tmp_path, fm):
+        wiki = tmp_path / "wiki"
+        _write(wiki / "hostile.md", fm)
+        assert isinstance(validate.validate_wiki_dir(wiki), list)
