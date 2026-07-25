@@ -129,6 +129,29 @@ def test_api_event_retry(tmp_path):
     assert event["status"] == "pending"
 
 
+def test_api_event_dismiss(tmp_path):
+    store = _setup_store(tmp_path)
+    eid = store.insert_event("wiki_write", {"msg_id": ""})
+    store.mark_event(eid, "failed", error="message not found: ")
+    import web
+    app = web.create_app(store, wiki_path=str(tmp_path / "wiki"))
+    client = TestClient(app)
+    resp = client.post(f"/api/events/{eid}/dismiss")
+    assert resp.status_code == 200
+    event = store.get_event(eid)
+    assert event["status"] == "dismissed"
+
+
+def test_api_event_dismiss_rejects_non_failed(tmp_path):
+    store = _setup_store(tmp_path)
+    eid = store.insert_event("email_received", {"msg_id": "msg1"})
+    import web
+    app = web.create_app(store, wiki_path=str(tmp_path / "wiki"))
+    client = TestClient(app)
+    resp = client.post(f"/api/events/{eid}/dismiss")
+    assert resp.status_code == 400
+
+
 def test_api_wiki_tree(tmp_path):
     store = _setup_store(tmp_path)
     wiki = tmp_path / "wiki"

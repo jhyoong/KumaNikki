@@ -361,6 +361,7 @@ async function loadActionItems() {
         <div class="content-preview" style="max-height: 200px; overflow-y: auto;">${esc(payloadStr)}</div>
         <div class="actions">
           <button class="btn-approve" onclick="retryEvent(${event.id})">Retry</button>
+          <button class="btn-reject" onclick="dismissEvent(${event.id})">Dismiss</button>
         </div>
       </div>`;
     });
@@ -399,6 +400,22 @@ async function retryEvent(eventId) {
     setTimeout(loadActionItems, 1000);
   } catch (err) {
     alert('Error retrying event: ' + err.message);
+  }
+}
+
+async function dismissEvent(eventId) {
+  try {
+    const resp = await fetch('/api/events/' + eventId + '/dismiss', {method: 'POST'});
+    if (!resp.ok) {
+      const err = await resp.json();
+      alert('Failed to dismiss: ' + (err.detail || 'Unknown error'));
+      return;
+    }
+    const card = document.getElementById('failed-card-' + eventId);
+    if (card) card.remove();
+    loadStats();
+  } catch (err) {
+    alert('Error dismissing event: ' + err.message);
   }
 }
 

@@ -161,14 +161,26 @@ def create_app(
             raise HTTPException(status_code=404, detail="event not found")
         if event["status"] != "failed":
             raise HTTPException(status_code=400, detail="only failed events can be retried")
-        
+
         # Reset the event to pending
         s.reset_event(event_id)
         print(f"[web] Event {event_id} reset to pending, triggering pipeline...")
-        
+
         # Trigger the pipeline in a background thread
         threading.Thread(target=trigger_pipeline, args=(app,), daemon=True).start()
-        
+
+        return {"status": "ok"}
+
+    @app.post("/api/events/{event_id}/dismiss")
+    def dismiss_event(event_id: int):
+        s = get_store()
+        event = s.get_event(event_id)
+        if not event:
+            raise HTTPException(status_code=404, detail="event not found")
+        if event["status"] != "failed":
+            raise HTTPException(status_code=400, detail="only failed events can be dismissed")
+        s.mark_event(event_id, "dismissed")
+        print(f"[web] Event {event_id} dismissed")
         return {"status": "ok"}
 
     @app.post("/api/upkeep")
