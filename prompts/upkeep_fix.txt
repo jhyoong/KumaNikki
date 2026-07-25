@@ -12,7 +12,14 @@ Suggested fix: {suggested_fix}
 
 ## Instructions
 - Apply the fix described above to the affected wiki pages
-- If the issue is about stale facts, move them to the page's ## History section
-- If the issue is about duplicates, remove the duplicate (keep the one with the most recent citation)
-- If the issue is about contradictions, use the reviewer's note to determine which fact is correct
+- Preserve OKF frontmatter on all modified pages (type, generated, sources, status, etc.)
+- Update generated.at to the current timestamp on any page you modify
+- Add a verified field to pages you fix:
+  verified: {{ by: "human:reviewer", at: "<current ISO 8601 timestamp>" }}
+- If the issue is about stale facts, set status: deprecated and move facts to ## History
+- If the issue is about duplicates, keep the page with more detail, remove or deprecate the other
+- If the issue is about contradictions, use the reviewer's note to determine the correct fact
+- If the issue is about missing frontmatter, add the required fields (type, generated, sources)
+- Update index.md if pages were added, removed, or renamed
+- Append a log entry to log.md
 - Do not modify pages unrelated to this issue
