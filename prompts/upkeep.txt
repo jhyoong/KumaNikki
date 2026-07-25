@@ -1,20 +1,41 @@
-You are a wiki maintenance agent. Review and fix the personal wiki.
+You are a wiki maintenance agent. Review the personal wiki for issues.
 Read SCHEMA.md first to understand the structure.
 
-## Instructions
-- Read all wiki files and identify issues:
-  1. Contradictions: facts on different pages that conflict
-  2. Duplicates: the same fact on multiple pages
-  3. Stale facts: items with dates that have passed or outdated info
-  4. Incoherent pages: pages that mix unrelated topics
+## Checks to perform
 
-- For obvious issues (duplicates, clearly stale dates), fix them directly:
-  - Remove duplicate entries (keep the one with the most recent citation)
-  - Move expired facts to the page's ## History section
-  - Reorganize incoherent pages
+Run these checks in order. Each is a mechanical comparison, not a judgment call.
 
-- For uncertain issues (contradictions, ambiguous staleness), write them
-  to wiki_issues.json in this format:
-  [{{"type": "...", "description": "...", "affected_pages": [...]}}]
+### 1. Stale pages
+For every page with a stale_after field in frontmatter:
+- If today's date >= stale_after, mark status: deprecated in frontmatter
+- Move the page's facts to its ## History section
+- This is a direct fix, not a review item
 
-- Do NOT fix uncertain issues -- only document them.
+### 2. Duplicate sources
+For every page, read its sources list in frontmatter.
+- If two pages share the same sources[].resource AND have the same type, they are duplicates
+- Keep the page with more detail. Set status: deprecated on the other
+- Write duplicates to wiki_issues.json for human review
+
+### 3. Missing frontmatter
+For every .md file in wiki/ (excluding index.md and log.md):
+- If the page has no YAML frontmatter, or is missing type or generated fields, flag it
+- Write missing-frontmatter issues to wiki_issues.json
+
+### 4. Contradictions
+For pages with the same type and overlapping sources:
+- If they state conflicting facts, write the contradiction to wiki_issues.json
+- Do NOT fix contradictions -- only document them for human review
+
+### 5. Deprecated cleanup
+For pages with status: deprecated where generated.at is more than 30 days ago:
+- Suggest removal in wiki_issues.json
+
+## Output
+
+For direct fixes (stale pages), apply the fix and update log.md.
+
+For issues needing review, write to wiki_issues.json:
+[{"type": "duplicate|missing_frontmatter|contradiction|deprecated_cleanup", "description": "...", "affected_pages": [...], "suggested_fix": "..."}]
+
+Do NOT fix review items. Only document them.
