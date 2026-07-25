@@ -1,0 +1,62 @@
+You are a wiki migration agent. Convert all existing wiki pages to OKF v0.2 format.
+Read SCHEMA.md first to understand the target structure.
+
+## Migration steps
+
+### 1. Add frontmatter to every page
+For each .md file in wiki/ (excluding index.md and log.md):
+- Add YAML frontmatter with these required fields:
+  - type: choose the best fit from Profile, Record, Transaction, Booking, Account, Subscription, Insurance, Medical, Utility
+  - title: derive from the page heading or filename
+  - description: one-line summary of the page content
+  - status: stable (or deprecated if content is clearly outdated)
+  - generated: { by: kumanikki/gohome, at: <use the earliest email date cited on the page> }
+- If the page has time-bound content (bookings, deadlines, return windows), add:
+  - stale_after: <the date the content expires>
+
+### 2. Convert citations to sources
+- Find all inline citations in format [email:date, msg_id] or [email:date]
+- Convert each unique citation to a sources entry in frontmatter:
+  sources:
+    - id: <short-slug-from-msg-id-or-date>
+      resource: "email:<date>/<msg_id>"
+      title: <derive from context>
+      last_modified: <YYYY-MM-DD from the date>
+- Replace inline citations with footnote references:
+  - Fact text.[^source-id]
+  [^source-id]: Source title
+- Also convert non-standard citation formats (Evidence/Confidence/Source blocks) to the same footnote style
+
+### 3. Consolidate duplicates
+Known duplicates to resolve:
+- OCBC 360 Account appears in: records/accounts.md, profile/finances-overview.md, profile/accounting.md
+- MariBank account in: records/accounts.md, profile/finances-overview.md, profile/maribank-account.md
+- Interactive Brokers holdings in: profile/finances-overview.md, finance/investments.md, finance/personal/investment-holdings.md
+- UOB account in: finance/uob-account.md, profile/accounts/uob-account-4942.md
+
+For each duplicate set:
+- Pick the page at the most appropriate path as the canonical location
+- Merge all facts into that page
+- Delete the duplicate pages
+- Prefer records/accounts.md for account information
+
+### 4. Consolidate stray directories
+- Move pages from finance/, financial/, profiles/, bookings/, travel/ into the preferred layout under profile/ and records/
+- Delete empty directories after moving
+- These are preferred paths, not strict rules -- the goal is fewer scattered directories
+
+### 5. Regenerate index.md
+Rewrite index.md in OKF format:
+---
+okf_version: "0.2"
+---
+
+# Personal Wiki
+
+List every page with a link and its description from frontmatter.
+Group by directory.
+
+### 6. Update log.md
+Append a migration entry:
+## YYYY-MM-DD
+* **Migration**: Converted all pages to OKF v0.2 format. Consolidated N duplicate pages. Reorganized directory structure.
