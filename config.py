@@ -40,3 +40,4 @@ WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
 MARK_READ_AFTER_SYNC = os.getenv("MARK_READ_AFTER_SYNC", "false").lower() in ("true", "1", "yes")
 
 UPKEEP_INTERVAL_HOURS = int(os.getenv("UPKEEP_INTERVAL_HOURS", "168"))
+SYNC_INTERVAL_MINUTES = int(os.getenv("SYNC_INTERVAL_MINUTES", "5"))

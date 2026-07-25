@@ -24,6 +24,7 @@ class ReviewAction(BaseModel):
 
 class SettingsUpdate(BaseModel):
     triage_confidence_threshold: float | None = None
+    sync_interval_minutes: int | None = None
 
 
 class PromptUpdate(BaseModel):
@@ -36,27 +37,35 @@ _pipeline_running = False
 
 
 def start_background_processor(app):
-    """Run event processing loop in background, polling for pending events every hour."""
+    """Poll for new emails and process pending events on a configurable interval."""
     def processor():
-        from datetime import datetime
+        import sync
         while True:
+            interval = config.SYNC_INTERVAL_MINUTES
+            val = app.state.store.get_state("sync_interval_minutes")
+            if val:
+                try:
+                    interval = int(val)
+                except ValueError:
+                    pass
+
             try:
                 s = app.state.store
+                result = sync.sync_and_create_events(s, source="poll")
+                if result["fetched"] or result["events_created"]:
+                    print(f"[web] Synced {result['fetched']} new, {result['events_created']} events created")
                 pending = s.get_events_by_status("pending")
                 if pending:
-                    print(f"[web] [{datetime.now().isoformat()}] Found {len(pending)} pending events, processing...")
+                    print(f"[web] Processing {len(pending)} pending events...")
                     event_loop.run_loop(s)
-                    print(f"[web] [{datetime.now().isoformat()}] Background processing completed")
-                else:
-                    # Poll every hour for pending events
-                    time.sleep(3600)
             except Exception as e:
                 print(f"[web] Background processor error: {e}")
-                time.sleep(300)  # Wait 5 minutes before retrying after error
-    
+
+            time.sleep(interval * 60)
+
     thread = threading.Thread(target=processor, daemon=True)
     thread.start()
-    print("[web] Background processor started (polling every hour)")
+    print(f"[web] Background processor started (polling every {config.SYNC_INTERVAL_MINUTES}m)")
     return thread
 
 
@@ -152,14 +161,26 @@ def create_app(
             raise HTTPException(status_code=404, detail="event not found")
         if event["status"] != "failed":
             raise HTTPException(status_code=400, detail="only failed events can be retried")
-        
+
         # Reset the event to pending
         s.reset_event(event_id)
         print(f"[web] Event {event_id} reset to pending, triggering pipeline...")
-        
+
         # Trigger the pipeline in a background thread
         threading.Thread(target=trigger_pipeline, args=(app,), daemon=True).start()
-        
+
+        return {"status": "ok"}
+
+    @app.post("/api/events/{event_id}/dismiss")
+    def dismiss_event(event_id: int):
+        s = get_store()
+        event = s.get_event(event_id)
+        if not event:
+            raise HTTPException(status_code=404, detail="event not found")
+        if event["status"] != "failed":
+            raise HTTPException(status_code=400, detail="only failed events can be dismissed")
+        s.mark_event(event_id, "dismissed")
+        print(f"[web] Event {event_id} dismissed")
         return {"status": "ok"}
 
     @app.post("/api/upkeep")
@@ -194,8 +215,10 @@ def create_app(
     def get_settings():
         s = get_store()
         triage = s.get_state("triage_confidence_threshold")
+        sync_interval = s.get_state("sync_interval_minutes")
         return {
             "triage_confidence_threshold": float(triage) if triage else config.TRIAGE_CONFIDENCE_THRESHOLD,
+            "sync_interval_minutes": int(sync_interval) if sync_interval else config.SYNC_INTERVAL_MINUTES,
         }
 
     @app.post("/api/settings")
@@ -205,6 +228,10 @@ def create_app(
             if not 0.0 <= body.triage_confidence_threshold <= 1.0:
                 raise HTTPException(status_code=400, detail="triage threshold must be between 0.0 and 1.0")
             s.set_state("triage_confidence_threshold", str(body.triage_confidence_threshold))
+        if body.sync_interval_minutes is not None:
+            if body.sync_interval_minutes < 1:
+                raise HTTPException(status_code=400, detail="sync interval must be at least 1 minute")
+            s.set_state("sync_interval_minutes", str(body.sync_interval_minutes))
         return {"status": "ok"}
 
     # --- API: Wiki ---
