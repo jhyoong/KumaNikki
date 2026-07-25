@@ -20,6 +20,7 @@ kumanikki run         # One-shot sync + process
 kumanikki serve       # Web UI on port 8788
 kumanikki webhook     # EventSource listener
 kumanikki upkeep      # One-shot wiki upkeep
+kumanikki migrate     # One-shot OKF migration of existing wiki pages
 kumanikki retry <id>  # Retry a failed event by ID
 kumanikki status      # Show pipeline statistics
 ```
@@ -45,6 +46,8 @@ Event-driven pipeline backed by SQLite (`.state/kumanikki.db`). Email sync creat
 Event flow: `email_received` -> `triage_complete` -> `wiki_write` -> `wiki_updated`
 
 Wiki upkeep: `wiki_upkeep` -> review items -> `review_decided` -> `wiki_write` -> `wiki_updated`
+
+Wiki pages follow OKF v0.2 format (frontmatter with `type`, `generated`, `sources`, `status`, `stale_after`). See `docs/references/okf/SPEC.md` for the spec and `personal-wiki/SCHEMA.md` for the wiki-specific profile.
 
 Low-confidence results are routed to human review. Review decisions update the email approval guidelines via GoHome.
 
