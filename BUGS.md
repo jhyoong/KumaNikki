@@ -1,202 +1,97 @@
-# Known Issues and Fixes
+# Known Bugs
 
-## 1. EventSource Pipeline Trigger Bug
-
-**Status**: Fixed in `webhook.py` (July 24, 2026)
-
-**File**: `webhook.py` (lines 75-84)
-
-**Description**: The EventSource listener was incorrectly checking for email changes. It was iterating over the values of the `changed` dictionary and checking if `"Email"` was contained within those values, when it should check if `"Email"` is a **key** in the dictionary.
-
-**Before** (broken):
-```python
-changed = data.get("changed", {})
-for types in changed.values():
-    if "Email" in types:  # Wrong - checking if "Email" is in a list value
-        print("[eventsource] Email state changed, triggering pipeline")
-        threading.Thread(
-            target=_trigger_pipeline,
-            args=(store,),
-            daemon=True,
-        ).start()
-        break
-```
-
-**After** (fixed):
-```python
-changed = data.get("changed", {})
-if "Email" in changed:  # Correct - checking if "Email" is a key
-    print("[eventsource] Email state changed, triggering pipeline")
-    threading.Thread(
-        target=_trigger_pipeline,
-        args=(store,),
-        daemon=True,
-    ).start()
-```
-
-**Root Cause**: JMAP EventSource sends a structure like:
-```json
-{
-  "changed": {
-    "Email": ["email-id-1", "email-id-2"],
-    "Contact": ["contact-id-1"]
-  }
-}
-```
-
-The original code was checking if `"Email"` was a substring in the list values, but it should check if `"Email"` is a key in the `changed` object.
+Open defects that are understood but not yet fixed. Each entry records what is
+wrong, how to reproduce it, and why it has not been addressed.
 
 ---
 
-## 2. EventSource URL Mismatch (Local Stalwart Instance)
+## 1. Concurrent `run_loop` calls have no shared lock
 
-**Status**: Resolved (no longer applicable -- EventSource replaced by periodic polling)
+**Severity:** High -- causes false failures and can double-process events.
 
-**File**: `webhook.py` (around line 54)
+Four independent code paths call `event_loop.run_loop`, each guarded by its own
+lock (or none). None of them exclude each other:
 
-**Description**: When running Stalwart locally, the JMAP session returns external URLs (`https://mail.archive.yoongjiahui.com/jmap/`) even though the connection is made to localhost. The `patch_dns()` function redirects the hostname to `127.0.0.1`, but the SSL certificate for the external domain doesn't match, causing connection issues.
+| Call site | Guard |
+|---|---|
+| `cli.py:149` -- `sync_poll` thread in `cmd_start` | local `sync_lock` (`cli.py:131`) |
+| `web.py:60` -- `start_background_processor` thread | **none** |
+| `web.py:83` -- `trigger_pipeline` | `_pipeline_lock` (`web.py:35`) |
+| `webhook.py:23` -- `_trigger_pipeline` | `_run_lock` (`webhook.py:15`) |
 
-**Symptoms**:
-- JMAP API calls work (with `verify=False`)
-- EventSource connection succeeds (HTTP 200)
-- EventSource times out waiting for events
+This is reachable by construction, not just in theory: `cmd_start` (`cli.py:179`)
+calls `web.main()`, which calls `start_background_processor`. So the sync poll
+thread and the web background processor run `run_loop` concurrently whenever
+`kumanikki start` is used -- the documented preferred way to run the project.
 
-**Test Results**:
-```
-✅ JMAP session works (with verify=False)
-✅ EventSource connection succeeds (HTTP 200)
-❌ EventSource times out waiting for events
-```
+### Consequence 1: two threads can claim the same event
 
-**Recommended Fix**: Override the URLs returned by Stalwart's session to use `127.0.0.1`:
+`store.py:13` opens SQLite with `check_same_thread=False`, and in
+`process_next_event` the read at `event_loop.py:354` and the status write at
+`event_loop.py:358` are not atomic:
 
 ```python
-def listen(store: Store):
-    jmap.patch_dns(config.STALWART_URL)
-    auth = (config.STALWART_USERNAME, config.STALWART_PASSWORD)
-    backoff = 1
-
-    while True:
-        try:
-            with httpx.Client(follow_redirects=True, verify=False, timeout=None) as client:
-                session = jmap.get_session(client, config.STALWART_URL, *auth)
-                if not session:
-                    raise RuntimeError("Could not authenticate with Stalwart")
-
-                # Override URLs to use localhost
-                # Stalwart returns external URLs even for local instances
-                session["apiUrl"] = session["apiUrl"].replace(
-                    "mail.archive.yoongjiahui.com", "127.0.0.1"
-                )
-                session["eventSourceUrl"] = session["eventSourceUrl"].replace(
-                    "mail.archive.yoongjiahui.com", "127.0.0.1"
-                )
-
-                es_url = session["eventSourceUrl"]
-                es_url = es_url.replace("{types}", "Email")
-                es_url = es_url.replace("{closeafter}", "no")
-                es_url = es_url.replace("{ping}", "60")
-                
-                # ... rest of the code
+event = store.next_pending_event()      # thread A and B both see event 7
+...
+store.mark_event(event["id"], "processing")
 ```
 
-**Alternative**: Configure Stalwart's `config.toml` to use `http://127.0.0.1` as the base URL for a local-only instance.
+Both threads can select the same pending event and run its handler twice. For
+`wiki_write` that means GoHome is invoked twice for one email.
+
+### Consequence 2: OKF validation cross-contaminates (reproduced)
+
+`handle_wiki_write` and `handle_wiki_upkeep_fix` snapshot mtimes across the whole
+wiki directory, so a handler's "files I changed" set actually means "files anyone
+changed while I was running". With thread A writing a valid page and thread B
+writing an invalid one, **both** events fail:
+
+```
+thread A (wrote a perfectly valid page): FAILED: OKF validation failed
+  - pageB.md: missing YAML frontmatter
+thread B (wrote the bad page)          : FAILED: OKF validation failed
+  - pageB.md: missing YAML frontmatter
+```
+
+Thread A is marked `failed` for a page it never touched.
+
+This is made worse by the retry-snapshot mechanism: because snapshots are
+persisted per event (deliberately, to stop a retry from silently passing over a
+still-broken wiki), a cross-contaminated failure now *sticks* across retries
+instead of clearing itself on the next attempt.
+
+### Why it is still open
+
+The concurrency predates OKF adoption; that work only made the symptom visible.
+Fixing it properly means picking one ownership model for the event loop and
+routing all four call sites through it, which touches `cli.py`, `web.py` and
+`webhook.py` together. Worth its own change rather than being folded into a
+feature branch.
+
+**Likely fix:** a single process-wide lock in `event_loop` around
+`process_next_event`, used by all four call sites. `run_loop` calls
+`process_next_event` in a plain loop, so a non-reentrant lock is safe here. That
+also closes the double-claim in Consequence 1.
 
 ---
 
-## 3. Stalwart EventSource Not Sending Events
+## 2. `kumanikki run` and `kumanikki status` crash with `KeyError: 'extracted'`
 
-**Status**: Resolved (EventSource replaced by periodic polling)
+**Severity:** Medium -- two CLI commands are unusable.
 
-**Description**: Even with proper URL configuration, the EventSource endpoint may not send any events. This could be due to:
+`cmd_run` (`cli.py:47`) and `cmd_status` (`cli.py:92`) both read
+`stats['extracted']`, but `Store.get_stats()` never returns that key. It returns
+`messages`, `pending`, `processing`, `triaged`, `written`, `failed` and
+`reviews_pending`.
 
-1. **Stalwart push notifications not configured** - Stalwart may require explicit push configuration
-2. **Event timing** - Events may only be sent for emails that arrived *after* the EventSource connection started
-3. **Missing push subscription** - Some JMAP servers require explicit push subscription setup
+Both commands raise `KeyError: 'extracted'` today:
 
-**Symptoms**:
-- EventSource connection succeeds (HTTP 200)
-- No events received over extended periods
-- Manual sync (`sync_and_create_events()`) works correctly
+- `cmd_status` fails on its fifth `print`, so the command produces partial output
+  then dies.
+- `cmd_run` fails only *after* the sync and the full event loop have already run,
+  so the work is done and committed to SQLite but the summary never prints. The
+  failure looks alarming while actually being harmless.
 
-**Workaround**: Run periodic manual syncs as a fallback:
-```python
-# In a scheduled task or cron job
-python3 -c "
-import config
-import sync
-from store import Store
-store = Store(config.STATE_DIR)
-result = sync.sync_and_create_events(store, source='scheduled')
-print(f'Synced {result[\"fetched\"]} emails, created {result[\"events_created\"]} events')
-"
-```
-
-**Investigation Steps**:
-1. Check Stalwart logs for push notification activity
-2. Verify Stalwart's `config.toml` has push notifications enabled
-3. Test with a fresh email sent after EventSource connection starts
-4. Consider implementing a hybrid approach (EventSource + periodic polling)
-
----
-
-## 4. Manual Sync Verification
-
-**Status**: Working ✅
-
-**Description**: Manual synchronization works correctly and can be used to verify the pipeline is functioning.
-
-**Test Command**:
-```bash
-source .venv/bin/activate && python3 -c "
-import config
-import sync
-from store import Store
-
-store = Store(config.STATE_DIR)
-result = sync.sync_and_create_events(store, source='manual-test')
-print(f'Sync result: {result}')
-"
-```
-
-**Expected Output**:
-```
-Sync result: {'fetched': N, 'events_created': N}
-```
-
-**Event Processing**:
-```bash
-source .venv/bin/activate && python3 -c "
-import config
-from store import Store
-import event_loop
-
-store = Store(config.STATE_DIR)
-count = 0
-while event_loop.process_next_event(store):
-    count += 1
-print(f'Processed {count} events')
-"
-```
-
----
-
-## Quick Reference
-
-| Issue | Status | File | Line(s) |
-|-------|--------|------|---------|
-| EventSource Email check | Fixed | `webhook.py` | 75-84 |
-| URL mismatch | Resolved | `webhook.py` | 54+ |
-| EventSource not sending | Resolved | Stalwart config | N/A |
-| Manual sync | Working | `sync.py` | N/A |
-
----
-
-## Related Files
-
-- `webhook.py` - EventSource listener
-- `sync.py` - Manual sync and event creation
-- `event_loop.py` - Event processing pipeline
-- `store.py` - SQLite database operations
-- `jmap.py` - JMAP API client
-- `config.py` - Configuration and environment variables
+Presumably a leftover from a pipeline stage that was removed. The fix is to drop
+the two lines, or to reinstate an `extracted` count in `get_stats()` if that
+stage is meant to come back.
