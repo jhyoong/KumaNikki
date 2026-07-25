@@ -100,6 +100,10 @@ def build_upkeep_prompt() -> str:
     return _load_prompt_template("upkeep")
 
 
+def build_migrate_prompt() -> str:
+    return _load_prompt_template("upkeep_migrate")
+
+
 def build_upkeep_fix_prompt(issue: dict, reviewer_note: str) -> str:
     template = _load_prompt_template("upkeep_fix")
     return template.format(
@@ -289,6 +293,33 @@ def handle_wiki_upkeep_fix(store, event):
     )
 
 
+def handle_wiki_migrate(store, event):
+    prompt = build_migrate_prompt()
+
+    result = gohome.run_gohome(
+        store=store,
+        event_id=event["id"],
+        action="migrate",
+        prompt=prompt,
+        source=event.get("source"),
+        work_dir=config.WIKI_PATH,
+    )
+    if result.exit_code != 0:
+        raise RuntimeError(f"GoHome migrate failed (exit {result.exit_code}): {result.output}")
+
+    # Unlike wiki_write and wiki_upkeep_fix, this deliberately does NOT call
+    # validate.validate_after_write. Migration rewrites the whole wiki at once
+    # and nothing rolls back, so one non-conformant page would fail the entire
+    # migration while leaving every other converted page on disk. Conformance
+    # is checked by the next write or upkeep pass instead.
+
+    store.insert_event(
+        "wiki_updated",
+        {"migrate": True},
+        source=event.get("source"), parent_id=event["id"],
+    )
+
+
 def handle_wiki_upkeep(store, event):
     prompt = build_upkeep_prompt()
 
@@ -330,6 +361,7 @@ HANDLERS = {
     "guidelines_update": handle_guidelines_update,
     "wiki_upkeep": handle_wiki_upkeep,
     "wiki_upkeep_fix": handle_wiki_upkeep_fix,
+    "wiki_migrate": handle_wiki_migrate,
 }
 
 

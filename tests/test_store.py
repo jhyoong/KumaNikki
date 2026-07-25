@@ -353,3 +353,26 @@ def test_get_all_events(tmp_path):
     assert len(all_events) == 3
     page = store.get_all_events(limit=2, offset=0)
     assert len(page) == 2
+
+
+def test_next_pending_event_migrate_priority(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.insert_event("email_received", {"msg_id": "a"})
+    store.insert_event("wiki_upkeep", {})
+    migrate_id = store.insert_event("wiki_migrate", {})
+    write_id = store.insert_event("wiki_write", {"msg_id": "a"})
+
+    # wiki_write is downstream of migration, so it drains first.
+    assert store.next_pending_event()["id"] == write_id
+    store.mark_event(write_id, "done")
+
+    # Migration outranks both new upkeep and new ingestion.
+    assert store.next_pending_event()["id"] == migrate_id
+    store.mark_event(migrate_id, "done")
+
+    assert store.next_pending_event()["type"] == "wiki_upkeep"
+
+
+def test_type_priority_values_are_unique():
+    values = list(Store._TYPE_PRIORITY.values())
+    assert len(values) == len(set(values))

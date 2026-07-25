@@ -646,3 +646,51 @@ def test_corrupt_persisted_snapshot_falls_back(tmp_path, monkeypatch):
 
     assert event_loop.process_next_event(store) is True
     assert store.get_event(eid)["status"] == "done"
+
+
+# --- OKF one-shot migration ------------------------------------------------
+
+
+def test_handle_wiki_migrate(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+
+    def fake_run_gohome(**kwargs):
+        store.insert_audit_entry(
+            kwargs["event_id"], kwargs["action"],
+            kwargs.get("prompt", ""), kwargs.get("source"),
+        )
+        return gohome.GoHomeResult(output="Migrated 5 pages", exit_code=0, duration_ms=100)
+
+    monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+
+    eid = store.insert_event("wiki_migrate", {}, source="manual")
+    store.mark_event(eid, "processing")
+    event_loop.handle_wiki_migrate(store, store.get_event(eid))
+
+    assert _pending_types(store) == ["wiki_updated"]
+
+
+def test_handle_wiki_migrate_gohome_failure_raises(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+
+    def fake_run_gohome(**kwargs):
+        return gohome.GoHomeResult(output="migration blew up", exit_code=1, duration_ms=10)
+
+    monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+
+    eid = store.insert_event("wiki_migrate", {}, source="manual")
+    store.mark_event(eid, "processing")
+
+    with pytest.raises(RuntimeError) as exc:
+        event_loop.handle_wiki_migrate(store, store.get_event(eid))
+
+    assert "migration blew up" in str(exc.value)
+    assert _pending_types(store) == []

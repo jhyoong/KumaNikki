@@ -151,8 +151,9 @@ class Store:
         "wiki_write": 3,
         "review_decided": 4,
         "triage_complete": 5,
-        "wiki_upkeep": 6,
-        "email_received": 7,
+        "wiki_migrate": 6,
+        "wiki_upkeep": 7,
+        "email_received": 8,
     }
 
     def next_pending_event(self) -> dict | None:

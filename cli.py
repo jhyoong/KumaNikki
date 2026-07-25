@@ -20,6 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Show pipeline statistics")
     sub.add_parser("upkeep", help="Run wiki upkeep (find stale/duplicate/contradictory facts)")
+    sub.add_parser("migrate", help="One-shot OKF migration of existing wiki pages")
     sub.add_parser("start", help="Run everything: web UI, webhook listener, upkeep scheduler, event processor")
 
     return parser
@@ -116,6 +117,20 @@ def cmd_upkeep():
     print(f"\nDone. {len(upkeep_reviews)} upkeep issues found and queued for review.")
 
 
+def cmd_migrate():
+    import config
+    import event_loop
+    from store import Store
+
+    store = Store(config.STATE_DIR)
+    print("=== KumaNikki Wiki Migration ===\n")
+    print("Creating migrate event...")
+    store.insert_event("wiki_migrate", {}, source="manual")
+    print("Processing...")
+    event_loop.run_loop(store)
+    print("Done.")
+
+
 def cmd_start():
     import threading
     import time
@@ -194,6 +209,7 @@ def main():
         "retry": lambda: cmd_retry(args.event_id),
         "status": cmd_status,
         "upkeep": cmd_upkeep,
+        "migrate": cmd_migrate,
         "start": cmd_start,
     }
 
