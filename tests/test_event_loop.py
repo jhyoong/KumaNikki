@@ -1,5 +1,8 @@
 # tests/test_event_loop.py
 import json
+
+import pytest
+
 import event_loop
 import gohome
 from store import Store
@@ -327,3 +330,158 @@ def test_handle_wiki_upkeep_no_issues(tmp_path, monkeypatch):
 
     reviews = store.get_pending_reviews()
     assert len(reviews) == 0
+
+
+# --- OKF validation wiring -------------------------------------------------
+
+_OKF_PAGE = (
+    "---\n"
+    "type: Record\n"
+    "generated: {{ by: kumanikki/gohome, at: '2026-07-25T10:00:00Z' }}\n"
+    "sources:\n"
+    "  - id: src1\n"
+    "    resource: '{resource}'\n"
+    "---\n"
+    "# Content\n"
+)
+
+_NO_FRONTMATTER = "# A page GoHome forgot to give frontmatter\n"
+
+
+def _stub_gohome(tmp_path, monkeypatch, store, writer):
+    """Point config.WIKI_PATH at a temp wiki; GoHome just runs `writer`."""
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+
+    def fake_run_gohome(**kwargs):
+        store.insert_audit_entry(
+            kwargs["event_id"], kwargs["action"],
+            kwargs.get("prompt", ""), kwargs.get("source"),
+        )
+        writer(wiki_dir)
+        return gohome.GoHomeResult(output="wrote pages", exit_code=0, duration_ms=10)
+
+    monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+    return wiki_dir
+
+
+def _write_page(wiki_dir, name, resource="email:2026-07-01/abc123"):
+    (wiki_dir / name).write_text(_OKF_PAGE.format(resource=resource))
+
+
+def _start_wiki_write(store):
+    _make_msg(store)
+    eid = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    store.mark_event(eid, "processing")
+    return store.get_event(eid)
+
+
+def _start_upkeep_fix(store):
+    eid = store.insert_event(
+        "wiki_upkeep_fix",
+        {
+            "issue": {
+                "type": "duplicate",
+                "description": "Two pages describe the same booking",
+                "affected_pages": ["a.md", "b.md"],
+                "suggested_fix": "Merge them",
+            },
+            "reviewer_note": "merge please",
+        },
+        source="user",
+    )
+    store.mark_event(eid, "processing")
+    return store.get_event(eid)
+
+
+def _pending_types(store):
+    return [e["type"] for e in store.get_events_by_status("pending")]
+
+
+def test_handle_wiki_write_valid_page_emits_wiki_updated(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _stub_gohome(tmp_path, monkeypatch, store,
+                 lambda w: _write_page(w, "record.md"))
+
+    event_loop.handle_wiki_write(store, _start_wiki_write(store))
+
+    assert _pending_types(store) == ["wiki_updated"]
+
+
+def test_handle_wiki_write_invalid_page_raises(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _stub_gohome(tmp_path, monkeypatch, store,
+                 lambda w: (w / "record.md").write_text(_NO_FRONTMATTER))
+
+    with pytest.raises(RuntimeError) as exc:
+        event_loop.handle_wiki_write(store, _start_wiki_write(store))
+
+    assert "OKF validation failed" in str(exc.value)
+    assert "record.md" in str(exc.value)
+    assert _pending_types(store) == []
+
+
+def test_handle_wiki_write_no_files_written_succeeds(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _stub_gohome(tmp_path, monkeypatch, store, lambda w: None)
+
+    event_loop.handle_wiki_write(store, _start_wiki_write(store))
+
+    assert _pending_types(store) == ["wiki_updated"]
+
+
+def test_handle_wiki_write_duplicate_source_raises(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    wiki_dir = _stub_gohome(tmp_path, monkeypatch, store,
+                            lambda w: _write_page(w, "b.md"))
+    _write_page(wiki_dir, "a.md")  # already on disk, same source
+
+    with pytest.raises(RuntimeError) as exc:
+        event_loop.handle_wiki_write(store, _start_wiki_write(store))
+
+    assert "Duplicate source" in str(exc.value)
+    assert _pending_types(store) == []
+
+
+def test_handle_wiki_upkeep_fix_valid_page_emits_wiki_updated(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _stub_gohome(tmp_path, monkeypatch, store,
+                 lambda w: _write_page(w, "record.md"))
+
+    event_loop.handle_wiki_upkeep_fix(store, _start_upkeep_fix(store))
+
+    assert _pending_types(store) == ["wiki_updated"]
+
+
+def test_handle_wiki_upkeep_fix_invalid_page_raises(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _stub_gohome(tmp_path, monkeypatch, store,
+                 lambda w: (w / "record.md").write_text(_NO_FRONTMATTER))
+
+    with pytest.raises(RuntimeError) as exc:
+        event_loop.handle_wiki_upkeep_fix(store, _start_upkeep_fix(store))
+
+    assert "OKF validation failed" in str(exc.value)
+    assert _pending_types(store) == []
+
+
+def test_handle_wiki_upkeep_fix_no_files_written_succeeds(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _stub_gohome(tmp_path, monkeypatch, store, lambda w: None)
+
+    event_loop.handle_wiki_upkeep_fix(store, _start_upkeep_fix(store))
+
+    assert _pending_types(store) == ["wiki_updated"]
+
+
+def test_handle_wiki_upkeep_fix_allows_duplicate_source(tmp_path, monkeypatch):
+    """Consolidating pages legitimately makes them share sources."""
+    store = Store(str(tmp_path / "state"))
+    wiki_dir = _stub_gohome(tmp_path, monkeypatch, store,
+                            lambda w: _write_page(w, "b.md"))
+    _write_page(wiki_dir, "a.md")  # already on disk, same source
+
+    event_loop.handle_wiki_upkeep_fix(store, _start_upkeep_fix(store))
+
+    assert _pending_types(store) == ["wiki_updated"]

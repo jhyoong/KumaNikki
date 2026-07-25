@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -544,3 +545,156 @@ class TestNeverRaisesOnHostileInput:
         wiki = tmp_path / "wiki"
         _write(wiki / "hostile.md", fm)
         assert isinstance(validate.validate_wiki_dir(wiki), list)
+
+
+class TestMtimeSnapshot:
+    def test_detects_new_file(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "existing.md").write_text("old")
+        before = validate.snapshot_mtimes(wiki)
+        time.sleep(0.05)
+        (wiki / "new.md").write_text("new")
+        changed = validate.changed_files(wiki, before)
+        assert wiki / "new.md" in changed
+        assert wiki / "existing.md" not in changed
+
+    def test_detects_modified_file(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        f = wiki / "page.md"
+        f.write_text("original")
+        before = validate.snapshot_mtimes(wiki)
+        time.sleep(0.05)
+        f.write_text("modified")
+        changed = validate.changed_files(wiki, before)
+        assert f in changed
+
+    def test_ignores_unchanged(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "page.md").write_text("content")
+        before = validate.snapshot_mtimes(wiki)
+        changed = validate.changed_files(wiki, before)
+        assert changed == []
+
+    def test_finds_nested_files(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "profile").mkdir(parents=True)
+        before = validate.snapshot_mtimes(wiki)
+        (wiki / "profile" / "identity.md").write_text("new")
+        changed = validate.changed_files(wiki, before)
+        assert changed == [wiki / "profile" / "identity.md"]
+
+    def test_directory_named_md_is_skipped(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "notes.md").mkdir(parents=True)
+        assert validate.snapshot_mtimes(wiki) == {}
+        assert validate.changed_files(wiki, {}) == []
+
+    def test_broken_symlink_is_skipped(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "dangling.md").symlink_to(tmp_path / "gone.md")
+        assert validate.snapshot_mtimes(wiki) == {}
+        assert validate.changed_files(wiki, {}) == []
+
+    def test_missing_wiki_dir_is_empty(self, tmp_path):
+        wiki = tmp_path / "does-not-exist"
+        assert validate.snapshot_mtimes(wiki) == {}
+        assert validate.changed_files(wiki, {}) == []
+
+    def test_deleted_file_is_not_reported(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        page = wiki / "page.md"
+        page.write_text("content")
+        before = validate.snapshot_mtimes(wiki)
+        page.unlink()
+        assert validate.changed_files(wiki, before) == []
+
+
+class TestValidateAfterWrite:
+    def test_no_files_touched_passes(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write(wiki / "page.md", "type: Profile\n" + _GOOD_GEN)
+        before = validate.snapshot_mtimes(wiki)
+        validate.validate_after_write(wiki, before)
+
+    def test_valid_new_page_passes(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        _write(wiki / "page.md", "type: Profile\n" + _GOOD_GEN)
+        validate.validate_after_write(wiki, before)
+
+    def test_invalid_new_page_raises(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        (wiki / "page.md").write_text("# No frontmatter\n")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before)
+        assert "OKF validation failed" in str(exc.value)
+        assert "page.md" in str(exc.value)
+
+    def test_untouched_invalid_page_is_ignored(self, tmp_path):
+        """Only what this write touched is judged, not the whole wiki."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "preexisting-bad.md").write_text("# No frontmatter\n")
+        before = validate.snapshot_mtimes(wiki)
+        _write(wiki / "new.md", "type: Profile\n" + _GOOD_GEN)
+        validate.validate_after_write(wiki, before)
+
+    def test_reserved_files_are_ignored(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        (wiki / "index.md").write_text("# Index\n")
+        (wiki / "log.md").write_text("# Log\n")
+        validate.validate_after_write(wiki, before)
+
+    def test_duplicate_source_raises_when_checked(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        before = validate.snapshot_mtimes(wiki)
+        _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before, check_duplicates=True)
+        assert "Duplicate source" in str(exc.value)
+
+    def test_duplicate_source_allowed_when_unchecked(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        before = validate.snapshot_mtimes(wiki)
+        _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+        validate.validate_after_write(wiki, before, check_duplicates=False)
+
+    def test_error_list_is_capped(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        for i in range(25):
+            (wiki / f"bad{i:02d}.md").write_text("# No frontmatter\n")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before)
+        msg = str(exc.value)
+        assert msg.count("  - ") == 20
+        assert "... and 5 more" in msg
+
+    def test_error_list_not_capped_below_limit(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        for i in range(3):
+            (wiki / f"bad{i}.md").write_text("# No frontmatter\n")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before)
+        msg = str(exc.value)
+        assert msg.count("  - ") == 3
+        assert "more" not in msg
+
+    def test_missing_wiki_dir_passes(self, tmp_path):
+        wiki = tmp_path / "gone"
+        validate.validate_after_write(wiki, {})

@@ -5,6 +5,10 @@ import yaml
 
 _RESERVED = {"index.md", "log.md"}
 
+# validate_after_write's message is stored in events.error and rendered in the
+# web UI, so it is capped: a badly drifted wiki can produce hundreds of lines.
+_MAX_REPORTED_ERRORS = 20
+
 # Frontmatter delimiters must each occupy a line of their own. Matching a bare
 # "---" substring would truncate the block at a value like "Q3 --- final".
 _OPEN_RE = re.compile(r"---[ \t]*\r?\n")
@@ -166,3 +170,64 @@ def detect_duplicate_sources(
                     f"(both type '{new_type}')"
                 )
     return duplicates
+
+
+def snapshot_mtimes(wiki_dir: Path) -> dict[Path, float]:
+    """Record the mtime of every markdown file under wiki_dir.
+
+    A missing wiki_dir yields an empty snapshot rather than raising: GoHome
+    may be about to create it.
+    """
+    snapshot: dict[Path, float] = {}
+    for path in Path(wiki_dir).rglob("*.md"):
+        try:
+            if not path.is_file():
+                continue
+            snapshot[path] = path.stat().st_mtime
+        except OSError:
+            # Broken symlink, or removed between rglob and stat. Either way
+            # there is nothing to validate.
+            continue
+    return snapshot
+
+
+def changed_files(wiki_dir: Path, before: dict[Path, float]) -> list[Path]:
+    after = snapshot_mtimes(wiki_dir)
+    changed = []
+    for path, mtime in after.items():
+        prev = before.get(path)
+        if prev is None or mtime > prev:
+            changed.append(path)
+    return changed
+
+
+def validate_after_write(
+    wiki_dir: Path,
+    before_snapshot: dict[Path, float],
+    check_duplicates: bool = True,
+) -> None:
+    """Raise if the pages written since before_snapshot are not OKF-conformant.
+
+    Raising is the point: process_next_event records the message against the
+    event, so a bad GoHome write surfaces as a retryable failure instead of
+    silently landing in the wiki.
+    """
+    touched = changed_files(wiki_dir, before_snapshot)
+    md_files = sorted(
+        f for f in touched if f.suffix == ".md" and f.name not in _RESERVED
+    )
+    if not md_files:
+        return
+
+    errors = validate_wiki_dir(wiki_dir, only_files=md_files)
+    if check_duplicates:
+        errors.extend(detect_duplicate_sources(wiki_dir, new_files=md_files))
+
+    if not errors:
+        return
+
+    lines = [f"  - {e}" for e in errors[:_MAX_REPORTED_ERRORS]]
+    remaining = len(errors) - len(lines)
+    if remaining > 0:
+        lines.append(f"  ... and {remaining} more")
+    raise RuntimeError("OKF validation failed:\n" + "\n".join(lines))

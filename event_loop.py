@@ -1,9 +1,11 @@
 # event_loop.py
 import json
 import os
+from pathlib import Path
 
 import config
 import gohome
+import validate
 
 
 def _load_prompt_template(name: str) -> str:
@@ -180,6 +182,9 @@ def handle_wiki_write(store, event):
     if not msg:
         raise ValueError(f"message not found: {msg_id}")
 
+    wiki_dir = Path(config.WIKI_PATH)
+    before = validate.snapshot_mtimes(wiki_dir)
+
     prompt = build_wiki_write_prompt(msg)
     result = gohome.run_gohome(
         store=store,
@@ -191,6 +196,8 @@ def handle_wiki_write(store, event):
     )
     if result.exit_code != 0:
         raise RuntimeError(f"GoHome wiki write failed (exit {result.exit_code}): {result.output}")
+
+    validate.validate_after_write(wiki_dir, before, check_duplicates=True)
 
     store.insert_event(
         "wiki_updated",
@@ -223,6 +230,9 @@ def handle_wiki_upkeep_fix(store, event):
     issue = payload["issue"]
     reviewer_note = payload.get("reviewer_note", "")
 
+    wiki_dir = Path(config.WIKI_PATH)
+    before = validate.snapshot_mtimes(wiki_dir)
+
     prompt = build_upkeep_fix_prompt(issue, reviewer_note)
     result = gohome.run_gohome(
         store=store,
@@ -234,6 +244,9 @@ def handle_wiki_upkeep_fix(store, event):
     )
     if result.exit_code != 0:
         raise RuntimeError(f"GoHome upkeep fix failed (exit {result.exit_code}): {result.output}")
+
+    # An upkeep fix consolidates pages, so shared sources are expected here.
+    validate.validate_after_write(wiki_dir, before, check_duplicates=False)
 
     store.insert_event(
         "wiki_updated",
