@@ -8,12 +8,59 @@ Date: {date}
 
 {body}
 
+## Output format (OKF v0.2)
+
+Every wiki page MUST have YAML frontmatter with these fields:
+
+---
+type: <one of: Profile, Record, Transaction, Booking, Account, Subscription, Insurance, Medical, Utility>
+title: <display name>
+description: <one-line summary>
+status: stable
+stale_after: <YYYY-MM-DD, required for time-bound facts like bookings, deadlines, return windows>
+generated:
+  by: kumanikki/gohome
+  at: <ISO 8601 timestamp of when you write this>
+sources:
+  - id: <stable short id for this source>
+    resource: "email:{date}/{msg_id}"
+    title: <email subject or short description>
+    last_modified: <YYYY-MM-DD>
+---
+
+Use footnote references in the body to cite sources:
+
+- Fact text.[^source-id]
+
+[^source-id]: Source title
+
 ## Instructions
-- Read the existing wiki files to understand the current structure
-- Extract durable personal facts from this email (purchases, account info,
-  relationships, scheduled events, preferences, etc)
-- Write each fact to the appropriate page, creating new pages if needed
-- Use clear markdown formatting with inline citations:
-  `- Fact text [email:{date}, {msg_id}]`
-- Do not duplicate facts that already exist
-- Organize facts under appropriate section headings
+
+1. Read index.md to find existing pages
+2. Check if a page already covers this topic BEFORE creating a new one
+3. If an existing page covers the topic, update it (add new facts, update frontmatter sources)
+4. If no existing page covers the topic, create a new page with full frontmatter
+5. Extract durable personal facts from the email (accounts, purchases, bookings, subscriptions, identity details, etc.)
+6. Use clear markdown with headings to organize facts
+7. For time-bound facts (bookings, deadlines, return windows), set stale_after to the date they expire
+8. Update index.md with any new or modified pages
+9. Append an entry to log.md in this format:
+   ## YYYY-MM-DD
+   * **Creation**: Added [Page Title](path/to/page.md).
+   * **Update**: Updated [Page Title](path/to/page.md) with new facts.
+
+## Preferred directory layout
+
+- profile/identity.md -- name, email, phone, address
+- profile/people/<name>.md -- known contacts
+- records/accounts.md -- bank, brokerage, service accounts
+- records/subscriptions.md -- active subscriptions
+- records/purchases/<year>.md -- purchase summaries
+- records/transactions/<year>.md -- transaction summaries
+- records/transactions/<year>/<slug>.md -- transaction details
+- records/bookings/<slug>.md -- hotel/travel bookings
+- records/insurance/<policy>.md -- insurance policies
+- records/healthcare/<year>.md -- medical records
+- records/utilities/<year>/<month>.md -- utility bills
+
+These paths are guidance. The important rule is: do NOT duplicate facts across multiple pages.
