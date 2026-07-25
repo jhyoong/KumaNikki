@@ -1,3 +1,4 @@
+# validate.py
 import re
 from pathlib import Path
 
@@ -7,7 +8,7 @@ _RESERVED = {"index.md", "log.md"}
 
 # validate_after_write's message is stored in events.error and rendered in the
 # web UI, so it is capped: a badly drifted wiki can produce hundreds of lines.
-_MAX_REPORTED_ERRORS = 20
+MAX_REPORTED_ERRORS = 20
 # Page errors alone must never crowd out the duplicate report, which is the
 # class an operator most needs to see. Each category gets a floor.
 _MIN_REPORTED_PER_CATEGORY = 5
@@ -16,6 +17,17 @@ _MIN_REPORTED_PER_CATEGORY = 5
 # "---" substring would truncate the block at a value like "Q3 --- final".
 _OPEN_RE = re.compile(r"---[ \t]*\r?\n")
 _CLOSE_RE = re.compile(r"^---[ \t]*\r?$", re.M)
+
+
+def _skipped(path: Path, exclude: set[str] | None) -> bool:
+    """Whether a markdown file is out of scope as a wiki page.
+
+    `exclude` is supplied by the caller rather than read from config here:
+    which non-page markdown lives in the wiki root (the approval guidelines,
+    the schema doc) is deployment configuration, and this module stays free
+    of any config import so it can be tested and reused standalone.
+    """
+    return path.name in _RESERVED or (exclude is not None and path.name in exclude)
 
 
 class FrontmatterError(Exception):
@@ -130,6 +142,7 @@ def validate_wiki_dir(
     wiki_dir: Path,
     only_files: list[Path] | None = None,
     base: Path | None = None,
+    exclude: set[str] | None = None,
 ) -> list[str]:
     errors = []
     if only_files is not None:
@@ -138,14 +151,14 @@ def validate_wiki_dir(
         targets = [p for p in sorted(wiki_dir.rglob("*.md")) if p.is_file()]
 
     for path in targets:
-        if path.name in _RESERVED:
+        if _skipped(path, exclude):
             continue
         errors.extend(validate_page(path, base=base))
     return errors
 
 
 def detect_duplicate_sources(
-    wiki_dir: Path, new_files: list[Path]
+    wiki_dir: Path, new_files: list[Path], exclude: set[str] | None = None
 ) -> list[str]:
     # Callers mix relative (config.WIKI_PATH) and absolute paths; normalise so
     # relative_to and the self-exclusion check below both work.
@@ -154,7 +167,7 @@ def detect_duplicate_sources(
 
     source_index: dict[str, list[tuple[Path, str]]] = {}
     for page in sorted(wiki_dir.rglob("*.md")):
-        if page.name in _RESERVED or not page.is_file():
+        if _skipped(page, exclude) or not page.is_file():
             continue
         fm = _parse_or_skip(page)
         if not fm:
@@ -170,7 +183,7 @@ def detect_duplicate_sources(
     duplicates = []
     seen = set()
     for new_file in targets:
-        if new_file.name in _RESERVED:
+        if _skipped(new_file, exclude):
             continue
         fm = _parse_or_skip(new_file)
         if not fm:
@@ -236,7 +249,7 @@ def changed_files(wiki_dir: Path, before: dict[Path, int]) -> list[Path]:
 
 
 def _cap_errors(page_errors: list[str], dupe_errors: list[str]) -> list[str]:
-    """Trim to _MAX_REPORTED_ERRORS without letting one category starve the other.
+    """Trim to MAX_REPORTED_ERRORS without letting one category starve the other.
 
     Each category keeps at least _MIN_REPORTED_PER_CATEGORY slots when it has
     that much to say; unused slots go to the other category.
@@ -244,11 +257,11 @@ def _cap_errors(page_errors: list[str], dupe_errors: list[str]) -> list[str]:
     page_quota = min(
         len(page_errors),
         max(
-            _MAX_REPORTED_ERRORS - _MIN_REPORTED_PER_CATEGORY,
-            _MAX_REPORTED_ERRORS - len(dupe_errors),
+            MAX_REPORTED_ERRORS - _MIN_REPORTED_PER_CATEGORY,
+            MAX_REPORTED_ERRORS - len(dupe_errors),
         ),
     )
-    dupe_quota = min(len(dupe_errors), _MAX_REPORTED_ERRORS - page_quota)
+    dupe_quota = min(len(dupe_errors), MAX_REPORTED_ERRORS - page_quota)
     return page_errors[:page_quota] + dupe_errors[:dupe_quota]
 
 
@@ -256,6 +269,7 @@ def validate_after_write(
     wiki_dir: Path,
     before_snapshot: dict[Path, int],
     check_duplicates: bool = True,
+    exclude: set[str] | None = None,
 ) -> None:
     """Raise if the pages written since before_snapshot are not OKF-conformant.
 
@@ -265,15 +279,19 @@ def validate_after_write(
     """
     touched = changed_files(wiki_dir, before_snapshot)
     md_files = sorted(
-        f for f in touched if f.suffix == ".md" and f.name not in _RESERVED
+        f for f in touched if f.suffix == ".md" and not _skipped(f, exclude)
     )
     if not md_files:
         return
 
-    page_errors = validate_wiki_dir(wiki_dir, only_files=md_files, base=wiki_dir)
+    page_errors = validate_wiki_dir(
+        wiki_dir, only_files=md_files, base=wiki_dir, exclude=exclude
+    )
     dupe_errors = []
     if check_duplicates:
-        dupe_errors = detect_duplicate_sources(wiki_dir, new_files=md_files)
+        dupe_errors = detect_duplicate_sources(
+            wiki_dir, new_files=md_files, exclude=exclude
+        )
 
     total = len(page_errors) + len(dupe_errors)
     if not total:

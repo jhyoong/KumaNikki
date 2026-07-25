@@ -189,6 +189,12 @@ class Store:
         ).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
+    def get_events_by_parent(self, parent_id: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM events WHERE parent_id = ? ORDER BY id", (parent_id,)
+        ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
     def get_all_events(self, limit: int = 50, offset: int = 0) -> list[dict]:
         rows = self._conn.execute(
             "SELECT * FROM events ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)

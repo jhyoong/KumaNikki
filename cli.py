@@ -160,10 +160,10 @@ def cmd_migrate(force=False, yes=False):
         print(f"\nMigration failed: {event['error']}")
         sys.exit(1)
 
-    updated = [
-        e for e in store.get_all_events(limit=50)
-        if e["parent_id"] == eid and e["type"] == "wiki_updated"
-    ]
+    # Looked up by parent, not by scanning a recent window: run_loop drains
+    # every pending event, so a backlog can push this child far out of any
+    # id-descending page and make a completed migration read as a no-op.
+    updated = [e for e in store.get_events_by_parent(eid) if e["type"] == "wiki_updated"]
     if not updated:
         print("\nDone (nothing to migrate).")
         return

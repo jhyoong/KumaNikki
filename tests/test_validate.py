@@ -918,3 +918,54 @@ class TestSymlinkedPages:
         before = validate.snapshot_mtimes(wiki)
         (wiki / "record.md").symlink_to(target)
         validate.validate_after_write(wiki, before, check_duplicates=True)
+
+
+class TestExcludeNonPageMarkdown:
+    """Callers own the list of markdown that is not a wiki page.
+
+    validate.py stays free of any config import, so the wiki root's
+    guidelines and schema docs are named by the caller, not hardcoded here.
+    """
+
+    def test_validate_wiki_dir_honours_exclude(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "SCHEMA.md").write_text("# Schema\n")
+        (wiki / "EMAIL_APPROVAL_GUIDELINES.md").write_text("# Guidelines\n")
+        errors = validate.validate_wiki_dir(
+            wiki, exclude={"SCHEMA.md", "EMAIL_APPROVAL_GUIDELINES.md"}
+        )
+        assert errors == []
+
+    def test_exclude_supplements_rather_than_replaces_reserved(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "index.md").write_text("# Index\n")
+        (wiki / "SCHEMA.md").write_text("# Schema\n")
+        errors = validate.validate_wiki_dir(wiki, exclude={"SCHEMA.md"})
+        assert errors == []
+
+    def test_exclude_does_not_hide_real_pages(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "SCHEMA.md").write_text("# Schema\n")
+        (wiki / "page.md").write_text("# No frontmatter\n")
+        errors = validate.validate_wiki_dir(wiki, exclude={"SCHEMA.md"})
+        assert len(errors) == 1
+        assert "page.md" in errors[0]
+
+    def test_validate_after_write_honours_exclude(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        (wiki / "SCHEMA.md").write_text("# Schema\n")
+        validate.validate_after_write(wiki, before, exclude={"SCHEMA.md"})
+
+    def test_detect_duplicate_sources_honours_exclude(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "SCHEMA.md", "email:2026-07-01/abc")
+        new = _write_dupe_page(wiki / "page.md", "email:2026-07-01/abc")
+        assert validate.detect_duplicate_sources(
+            wiki, [new], exclude={"SCHEMA.md"}
+        ) == []
+        assert validate.detect_duplicate_sources(wiki, [new]) != []

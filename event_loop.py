@@ -32,11 +32,24 @@ def _get_threshold(store, key: str, default: float) -> float:
     return default
 
 
+def non_page_markdown() -> set[str]:
+    """Markdown inside WIKI_PATH that is not a wiki page.
+
+    These live at the wiki root and will never carry OKF frontmatter, but
+    they sit inside the tree that validate rglobs. GoHome rewrites the
+    guidelines file on every review decision, so without this a failed
+    wiki_write would see it as "touched" on retry and fail forever against
+    its deliberately-frozen snapshot. The guidelines name is derived from
+    config so a reconfigured GUIDELINES_PATH stays correct.
+    """
+    return {Path(config.GUIDELINES_PATH).name, "SCHEMA.md"}
+
+
 def _snapshot_key(event_id: int) -> str:
     return f"okf_snapshot_{event_id}"
 
 
-def _pre_write_snapshot(store, event_id: int, wiki_dir) -> dict:
+def _pre_write_snapshot(store, event_id: int, wiki_dir: Path) -> dict[Path, int]:
     """The wiki's mtimes as of the FIRST attempt at this event.
 
     Re-snapshotting on retry would treat a bad page left behind by a failed
@@ -60,7 +73,7 @@ def _pre_write_snapshot(store, event_id: int, wiki_dir) -> dict:
     return snapshot
 
 
-def _clear_snapshot(store, event_id: int) -> None:
+def clear_snapshot(store, event_id: int) -> None:
     store.delete_state(_snapshot_key(event_id))
 
 
@@ -234,8 +247,10 @@ def handle_wiki_write(store, event):
     if result.exit_code != 0:
         raise RuntimeError(f"GoHome wiki write failed (exit {result.exit_code}): {result.output}")
 
-    validate.validate_after_write(wiki_dir, before, check_duplicates=True)
-    _clear_snapshot(store, event["id"])
+    validate.validate_after_write(
+        wiki_dir, before, check_duplicates=True, exclude=non_page_markdown()
+    )
+    clear_snapshot(store, event["id"])
 
     store.insert_event(
         "wiki_updated",
@@ -284,8 +299,10 @@ def handle_wiki_upkeep_fix(store, event):
         raise RuntimeError(f"GoHome upkeep fix failed (exit {result.exit_code}): {result.output}")
 
     # An upkeep fix consolidates pages, so shared sources are expected here.
-    validate.validate_after_write(wiki_dir, before, check_duplicates=False)
-    _clear_snapshot(store, event["id"])
+    validate.validate_after_write(
+        wiki_dir, before, check_duplicates=False, exclude=non_page_markdown()
+    )
+    clear_snapshot(store, event["id"])
 
     store.insert_event(
         "wiki_updated",
@@ -321,6 +338,11 @@ def handle_wiki_migrate(store, event):
     if result.exit_code != 0:
         raise RuntimeError(f"GoHome migrate failed (exit {result.exit_code}): {result.output}")
 
+    # Stamped here, not at the end: GoHome has already rewritten the wiki, so
+    # anything that throws below must not leave the event retryable into a
+    # second destructive pass.
+    store.set_state(MIGRATED_AT_KEY, datetime.now(timezone.utc).isoformat())
+
     # Every persisted snapshot predates the rewrite, so a wiki_write that failed
     # before the migration would retry against a stale baseline: changed_files
     # would hand it every page the migration touched and it could never pass.
@@ -332,16 +354,16 @@ def handle_wiki_migrate(store, event):
     # while leaving every other converted page on disk. Nothing downstream
     # re-checks these pages, so the scan below is the only account of what the
     # migration left non-conformant -- it is recorded, not acted on.
-    errors = validate.validate_wiki_dir(wiki_dir, base=wiki_dir)
-
-    store.set_state(MIGRATED_AT_KEY, datetime.now(timezone.utc).isoformat())
+    errors = validate.validate_wiki_dir(
+        wiki_dir, base=wiki_dir, exclude=non_page_markdown()
+    )
 
     store.insert_event(
         "wiki_updated",
         {
             "migrate": True,
             "validation_error_count": len(errors),
-            "validation_errors": errors[:validate._MAX_REPORTED_ERRORS],
+            "validation_errors": errors[:validate.MAX_REPORTED_ERRORS],
         },
         source=event.get("source"), parent_id=event["id"],
     )

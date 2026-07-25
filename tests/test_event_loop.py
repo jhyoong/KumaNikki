@@ -754,7 +754,7 @@ def test_handle_wiki_migrate_records_leftover_nonconformant_pages(tmp_path, monk
 
 def test_handle_wiki_migrate_caps_reported_errors(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "state"))
-    n = validate._MAX_REPORTED_ERRORS + 3
+    n = validate.MAX_REPORTED_ERRORS + 3
 
     def writer(w):
         for i in range(n):
@@ -766,7 +766,7 @@ def test_handle_wiki_migrate_caps_reported_errors(tmp_path, monkeypatch):
 
     payload = _updated_payload(store)
     assert payload["validation_error_count"] == n
-    assert len(payload["validation_errors"]) == validate._MAX_REPORTED_ERRORS
+    assert len(payload["validation_errors"]) == validate.MAX_REPORTED_ERRORS
 
 
 # --- Migration is one-shot -------------------------------------------------
@@ -843,3 +843,147 @@ def test_migrate_clears_snapshots_so_failed_wiki_write_can_retry(tmp_path, monke
     event_loop.run_loop(store)  # drains the migration's wiki_updated first
     assert store.get_event(write_id)["error"] is None
     assert store.get_event(write_id)["status"] == "done"
+
+
+# --- Non-page markdown is out of scope for OKF validation -------------------
+
+
+def test_guidelines_rewrite_does_not_strand_a_failed_wiki_write(tmp_path, monkeypatch):
+    """The exact reproduced deadlock: a file that never carries frontmatter
+    lands inside WIKI_PATH between a failed wiki_write and its retry."""
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    wiki_dir = tmp_path / "wiki"
+    (wiki_dir / "wiki").mkdir(parents=True)
+    guidelines = wiki_dir / "EMAIL_APPROVAL_GUIDELINES.md"
+    guidelines.write_text("# Guidelines\n\nApprove invoices.\n")
+    (wiki_dir / "SCHEMA.md").write_text("# Schema\n\nOKF v0.2.\n")
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+    monkeypatch.setattr("config.GUIDELINES_PATH", str(guidelines))
+
+    # 1. wiki_write hits a transient GoHome failure; the snapshot is persisted.
+    monkeypatch.setattr(
+        "gohome.run_gohome",
+        lambda **kw: gohome.GoHomeResult(output="transient", exit_code=1, duration_ms=1),
+    )
+    write_id = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(write_id)["status"] == "failed"
+    assert store.get_state(_snapshot_key(write_id)) is not None
+
+    # 2. A review decision rewrites the guidelines file inside WIKI_PATH.
+    def rewrite_guidelines(**kw):
+        guidelines.write_text("# Guidelines\n\nApprove invoices and receipts.\n")
+        return gohome.GoHomeResult(output="updated", exit_code=0, duration_ms=1)
+
+    monkeypatch.setattr("gohome.run_gohome", rewrite_guidelines)
+    gid = store.insert_event("guidelines_update", {
+        "action": "approved", "stage": "triage", "sender": "a@example.com",
+        "subject": "s", "reviewer_note": "", "content": {},
+    }, source="user")
+    store.mark_event(gid, "processing")
+    event_loop.handle_guidelines_update(store, store.get_event(gid))
+
+    # 3. The operator retries the wiki_write. GoHome writes a conformant page.
+    monkeypatch.setattr(
+        "gohome.run_gohome",
+        lambda **kw: (_write_page(wiki_dir / "wiki", "page.md"),
+                      gohome.GoHomeResult(output="wrote", exit_code=0, duration_ms=1))[1],
+    )
+    store.reset_event(write_id)
+    event_loop.run_loop(store)
+
+    assert store.get_event(write_id)["error"] is None
+    assert store.get_event(write_id)["status"] == "done"
+
+
+def test_non_conformant_page_under_wiki_still_fails(tmp_path, monkeypatch):
+    """Excluding non-page markdown must not blunt the check on real pages."""
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+
+    wiki_dir = tmp_path / "wiki"
+    (wiki_dir / "wiki").mkdir(parents=True)
+    (wiki_dir / "SCHEMA.md").write_text("# Schema\n")
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+    monkeypatch.setattr("config.GUIDELINES_PATH", str(wiki_dir / "EMAIL_APPROVAL_GUIDELINES.md"))
+    monkeypatch.setattr(
+        "gohome.run_gohome",
+        lambda **kw: ((wiki_dir / "wiki" / "page.md").write_text(_NO_FRONTMATTER),
+                      gohome.GoHomeResult(output="wrote", exit_code=0, duration_ms=1))[1],
+    )
+
+    eid = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    store.mark_event(eid, "processing")
+    with pytest.raises(RuntimeError) as exc:
+        event_loop.handle_wiki_write(store, store.get_event(eid))
+
+    assert "page.md" in str(exc.value)
+
+
+def test_migrate_report_ignores_non_page_markdown(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+
+    wiki_dir = tmp_path / "wiki"
+    wiki_dir.mkdir()
+    guidelines = wiki_dir / "EMAIL_APPROVAL_GUIDELINES.md"
+    guidelines.write_text("# Guidelines\n")
+    (wiki_dir / "SCHEMA.md").write_text("# Schema\n")
+    monkeypatch.setattr("config.GUIDELINES_PATH", str(guidelines))
+    _stub_migrate_gohome(tmp_path, monkeypatch, store,
+                         writer=lambda w: _write_page(w, "record.md"))
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
+
+    payload = _updated_payload(store)
+    assert payload["validation_errors"] == []
+    assert payload["validation_error_count"] == 0
+
+
+def test_migrate_guard_is_stamped_before_post_migration_work(tmp_path, monkeypatch):
+    """GoHome has already rewritten the wiki, so a later failure must not
+    leave the event retryable into a second destructive pass."""
+    store = Store(str(tmp_path / "state"))
+    _stub_migrate_gohome(tmp_path, monkeypatch, store)
+    monkeypatch.setattr(
+        "validate.validate_wiki_dir",
+        lambda *a, **kw: (_ for _ in ()).throw(OSError("scan blew up")),
+    )
+
+    with pytest.raises(OSError):
+        event_loop.handle_wiki_migrate(store, _start_migrate(store))
+
+    assert store.get_state(event_loop.MIGRATED_AT_KEY) is not None
+
+
+def test_guidelines_rewrite_does_not_strand_a_failed_upkeep_fix(tmp_path, monkeypatch):
+    """wiki_upkeep_fix persists snapshots too, so it deadlocks the same way."""
+    store = Store(str(tmp_path / "state"))
+
+    wiki_dir = tmp_path / "wiki"
+    (wiki_dir / "wiki").mkdir(parents=True)
+    guidelines = wiki_dir / "EMAIL_APPROVAL_GUIDELINES.md"
+    guidelines.write_text("# Guidelines\n")
+    monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+    monkeypatch.setattr("config.GUIDELINES_PATH", str(guidelines))
+
+    monkeypatch.setattr(
+        "gohome.run_gohome",
+        lambda **kw: gohome.GoHomeResult(output="transient", exit_code=1, duration_ms=1),
+    )
+    fix_id = _start_upkeep_fix(store)["id"]
+    with pytest.raises(RuntimeError):
+        event_loop.handle_wiki_upkeep_fix(store, store.get_event(fix_id))
+    assert store.get_state(_snapshot_key(fix_id)) is not None
+
+    guidelines.write_text("# Guidelines\n\nRewritten by a review decision.\n")
+
+    monkeypatch.setattr(
+        "gohome.run_gohome",
+        lambda **kw: (_write_page(wiki_dir / "wiki", "merged.md"),
+                      gohome.GoHomeResult(output="fixed", exit_code=0, duration_ms=1))[1],
+    )
+    event_loop.handle_wiki_upkeep_fix(store, store.get_event(fix_id))
+
+    assert "wiki_updated" in _pending_types(store)

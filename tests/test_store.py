@@ -405,3 +405,25 @@ def test_delete_state_prefix_does_not_treat_wildcards_as_patterns(tmp_path):
     assert store.get_state("100%_off") is None
     assert store.get_state("axb") == "must survive"
     assert store.get_state("100pct_off") == "must survive"
+
+
+def test_get_events_by_parent(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    parent = store.insert_event("wiki_migrate", {})
+    child = store.insert_event("wiki_updated", {"migrate": True}, parent_id=parent)
+    store.insert_event("wiki_updated", {"migrate": True})  # unrelated
+
+    children = store.get_events_by_parent(parent)
+    assert [c["id"] for c in children] == [child]
+
+
+def test_get_events_by_parent_survives_a_backlog(tmp_path):
+    """run_loop drains everything, so a child can fall outside any recent window."""
+    store = Store(str(tmp_path / "state"))
+    parent = store.insert_event("wiki_migrate", {})
+    child = store.insert_event("wiki_updated", {"migrate": True}, parent_id=parent)
+    for i in range(60):
+        store.insert_event("email_received", {"msg_id": f"m{i}"})
+
+    assert child not in [e["id"] for e in store.get_all_events(limit=50)]
+    assert [c["id"] for c in store.get_events_by_parent(parent)] == [child]

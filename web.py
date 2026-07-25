@@ -182,7 +182,7 @@ def create_app(
         s.mark_event(event_id, "dismissed")
         # The event will never be retried, so its retry snapshot (every .md path
         # and mtime in the wiki) would otherwise sit in the state table forever.
-        event_loop._clear_snapshot(s, event_id)
+        event_loop.clear_snapshot(s, event_id)
         print(f"[web] Event {event_id} dismissed")
         return {"status": "ok"}
 
