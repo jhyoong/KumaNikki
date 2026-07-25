@@ -73,15 +73,13 @@ def listen(store: Store):
                                     try:
                                         data = json.loads(event["data"])
                                         changed = data.get("changed", {})
-                                        for types in changed.values():
-                                            if "Email" in types:
-                                                print("[eventsource] Email state changed, triggering pipeline")
-                                                threading.Thread(
-                                                    target=_trigger_pipeline,
-                                                    args=(store,),
-                                                    daemon=True,
-                                                ).start()
-                                                break
+                                        if "Email" in changed:
+                                            print("[eventsource] Email state changed, triggering pipeline")
+                                            threading.Thread(
+                                                target=_trigger_pipeline,
+                                                args=(store,),
+                                                daemon=True,
+                                            ).start()
                                     except json.JSONDecodeError:
                                         pass
                         else:
