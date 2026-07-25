@@ -91,16 +91,6 @@ class Store:
         self._conn.execute("DELETE FROM state WHERE key = ?", (key,))
         self._conn.commit()
 
-    def delete_state_prefix(self, prefix: str) -> None:
-        # LIKE treats % and _ as wildcards, so a prefix containing either would
-        # match more keys than asked for. Escape them (and the escape character
-        # itself) rather than trusting callers to pass literal-safe prefixes.
-        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        self._conn.execute(
-            "DELETE FROM state WHERE key LIKE ? ESCAPE '\\'", (escaped + "%",)
-        )
-        self._conn.commit()
-
     # --- Messages ---
 
     def insert_message(self, msg: dict) -> bool:
@@ -161,9 +151,8 @@ class Store:
         "wiki_write": 3,
         "review_decided": 4,
         "triage_complete": 5,
-        "wiki_migrate": 6,
-        "wiki_upkeep": 7,
-        "email_received": 8,
+        "wiki_upkeep": 6,
+        "email_received": 7,
     }
 
     def next_pending_event(self) -> dict | None:
@@ -186,12 +175,6 @@ class Store:
     def get_events_by_status(self, status: str) -> list[dict]:
         rows = self._conn.execute(
             "SELECT * FROM events WHERE status = ? ORDER BY id", (status,)
-        ).fetchall()
-        return [self._row_to_dict(r) for r in rows]
-
-    def get_events_by_parent(self, parent_id: int) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM events WHERE parent_id = ? ORDER BY id", (parent_id,)
         ).fetchall()
         return [self._row_to_dict(r) for r in rows]
 

@@ -20,7 +20,6 @@ kumanikki run         # One-shot sync + process
 kumanikki serve       # Web UI on port 8788
 kumanikki webhook     # EventSource listener
 kumanikki upkeep      # One-shot wiki upkeep
-kumanikki migrate     # One-shot OKF migration of existing wiki pages
 kumanikki retry <id>  # Retry a failed event by ID
 kumanikki status      # Show pipeline statistics
 ```

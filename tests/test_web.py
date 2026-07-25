@@ -342,21 +342,6 @@ def test_api_guidelines(tmp_path):
     assert "<h1>" in data["html"]
 
 
-def test_api_migrate_trigger(tmp_path, monkeypatch):
-    store = _setup_store(tmp_path)
-    import web
-    monkeypatch.setattr(web, "trigger_pipeline", lambda app: None)
-    app = web.create_app(store, wiki_path=str(tmp_path / "wiki"))
-    client = TestClient(app)
-    resp = client.post("/api/migrate")
-    assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
-    migrates = [e for e in store.get_events_by_status("pending") if e["type"] == "wiki_migrate"]
-    assert len(migrates) == 1
-    # Matches the sibling /api/upkeep so the audit source filter stays coherent.
-    assert migrates[0]["source"] == "manual"
-
-
 def test_api_event_dismiss_clears_okf_snapshot(tmp_path):
     store = _setup_store(tmp_path)
     import web

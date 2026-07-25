@@ -1,7 +1,6 @@
 # event_loop.py
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 
 import config
@@ -112,10 +111,6 @@ def build_guidelines_update_prompt(review_decision: dict) -> str:
 
 def build_upkeep_prompt() -> str:
     return _load_prompt_template("upkeep")
-
-
-def build_migrate_prompt() -> str:
-    return _load_prompt_template("upkeep_migrate")
 
 
 def build_upkeep_fix_prompt(issue: dict, reviewer_note: str) -> str:
@@ -311,64 +306,6 @@ def handle_wiki_upkeep_fix(store, event):
     )
 
 
-MIGRATED_AT_KEY = "okf_migrated_at"
-
-
-def handle_wiki_migrate(store, event):
-    payload = json.loads(event["payload"]) if event["payload"] else {}
-
-    # The migrate prompt deletes duplicate pages, moves files between
-    # directories and rewrites index.md from scratch. None of that is
-    # idempotent, so a second run is destructive rather than merely wasteful.
-    if store.get_state(MIGRATED_AT_KEY) and not payload.get("force"):
-        print(f"[migrate] Wiki already migrated at {store.get_state(MIGRATED_AT_KEY)}; skipping.")
-        return
-
-    wiki_dir = Path(config.WIKI_PATH)
-    prompt = build_migrate_prompt()
-
-    result = gohome.run_gohome(
-        store=store,
-        event_id=event["id"],
-        action="migrate",
-        prompt=prompt,
-        source=event.get("source"),
-        work_dir=config.WIKI_PATH,
-    )
-    if result.exit_code != 0:
-        raise RuntimeError(f"GoHome migrate failed (exit {result.exit_code}): {result.output}")
-
-    # Stamped here, not at the end: GoHome has already rewritten the wiki, so
-    # anything that throws below must not leave the event retryable into a
-    # second destructive pass.
-    store.set_state(MIGRATED_AT_KEY, datetime.now(timezone.utc).isoformat())
-
-    # Every persisted snapshot predates the rewrite, so a wiki_write that failed
-    # before the migration would retry against a stale baseline: changed_files
-    # would hand it every page the migration touched and it could never pass.
-    store.delete_state_prefix("okf_snapshot_")
-
-    # Unlike wiki_write and wiki_upkeep_fix, this REPORTS conformance rather
-    # than enforcing it. Migration rewrites the whole wiki at once and nothing
-    # rolls back, so raising on one bad page would fail the entire migration
-    # while leaving every other converted page on disk. Nothing downstream
-    # re-checks these pages, so the scan below is the only account of what the
-    # migration left non-conformant -- it is recorded, not acted on.
-    errors = validate.validate_wiki_dir(
-        wiki_dir, base=wiki_dir, exclude=non_page_markdown()
-    )
-
-    store.insert_event(
-        "wiki_updated",
-        {
-            "migrate": True,
-            "validation_error_count": len(errors),
-            "validation_errors": errors[:validate.MAX_REPORTED_ERRORS],
-        },
-        source=event.get("source"), parent_id=event["id"],
-    )
-
-
 def handle_wiki_upkeep(store, event):
     prompt = build_upkeep_prompt()
 
@@ -410,7 +347,6 @@ HANDLERS = {
     "guidelines_update": handle_guidelines_update,
     "wiki_upkeep": handle_wiki_upkeep,
     "wiki_upkeep_fix": handle_wiki_upkeep_fix,
-    "wiki_migrate": handle_wiki_migrate,
 }
 
 

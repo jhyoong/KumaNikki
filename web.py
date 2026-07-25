@@ -193,13 +193,6 @@ def create_app(
         threading.Thread(target=trigger_pipeline, args=(app,), daemon=True).start()
         return {"status": "ok"}
 
-    @app.post("/api/migrate")
-    def trigger_migrate():
-        s = get_store()
-        s.insert_event("wiki_migrate", {}, source="manual")
-        threading.Thread(target=trigger_pipeline, args=(app,), daemon=True).start()
-        return {"status": "ok"}
-
     # --- API: Audit ---
 
     @app.get("/api/audit")
