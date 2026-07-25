@@ -31,6 +31,38 @@ def _get_threshold(store, key: str, default: float) -> float:
     return default
 
 
+def _snapshot_key(event_id: int) -> str:
+    return f"okf_snapshot_{event_id}"
+
+
+def _pre_write_snapshot(store, event_id: int, wiki_dir) -> dict:
+    """The wiki's mtimes as of the FIRST attempt at this event.
+
+    Re-snapshotting on retry would treat a bad page left behind by a failed
+    attempt as pre-existing, so nothing would ever re-validate it and the
+    retry would report success over a non-conformant wiki. Persisting the
+    original snapshot keeps that page in scope until it is actually fixed.
+    """
+    raw = store.get_state(_snapshot_key(event_id))
+    if raw is not None:
+        try:
+            stored = json.loads(raw)
+            return {Path(p): mtime for p, mtime in stored.items()}
+        except (ValueError, AttributeError):
+            pass  # Corrupt; fall through and take a fresh one.
+
+    snapshot = validate.snapshot_mtimes(wiki_dir)
+    store.set_state(
+        _snapshot_key(event_id),
+        json.dumps({str(p): mtime for p, mtime in snapshot.items()}),
+    )
+    return snapshot
+
+
+def _clear_snapshot(store, event_id: int) -> None:
+    store.delete_state(_snapshot_key(event_id))
+
+
 def build_triage_prompt(msg: dict, guidelines: str) -> str:
     template = _load_prompt_template("triage")
     return template.format(
@@ -183,7 +215,7 @@ def handle_wiki_write(store, event):
         raise ValueError(f"message not found: {msg_id}")
 
     wiki_dir = Path(config.WIKI_PATH)
-    before = validate.snapshot_mtimes(wiki_dir)
+    before = _pre_write_snapshot(store, event["id"], wiki_dir)
 
     prompt = build_wiki_write_prompt(msg)
     result = gohome.run_gohome(
@@ -198,6 +230,7 @@ def handle_wiki_write(store, event):
         raise RuntimeError(f"GoHome wiki write failed (exit {result.exit_code}): {result.output}")
 
     validate.validate_after_write(wiki_dir, before, check_duplicates=True)
+    _clear_snapshot(store, event["id"])
 
     store.insert_event(
         "wiki_updated",
@@ -231,7 +264,7 @@ def handle_wiki_upkeep_fix(store, event):
     reviewer_note = payload.get("reviewer_note", "")
 
     wiki_dir = Path(config.WIKI_PATH)
-    before = validate.snapshot_mtimes(wiki_dir)
+    before = _pre_write_snapshot(store, event["id"], wiki_dir)
 
     prompt = build_upkeep_fix_prompt(issue, reviewer_note)
     result = gohome.run_gohome(
@@ -247,6 +280,7 @@ def handle_wiki_upkeep_fix(store, event):
 
     # An upkeep fix consolidates pages, so shared sources are expected here.
     validate.validate_after_write(wiki_dir, before, check_duplicates=False)
+    _clear_snapshot(store, event["id"])
 
     store.insert_event(
         "wiki_updated",

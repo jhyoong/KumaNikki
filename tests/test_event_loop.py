@@ -485,3 +485,164 @@ def test_handle_wiki_upkeep_fix_allows_duplicate_source(tmp_path, monkeypatch):
     event_loop.handle_wiki_upkeep_fix(store, _start_upkeep_fix(store))
 
     assert _pending_types(store) == ["wiki_updated"]
+
+
+# --- Validation survives retries -------------------------------------------
+
+
+def _attempt_writer(*writers):
+    """A GoHome stub body that does something different on each attempt."""
+    calls = []
+
+    def writer(wiki_dir):
+        i = len(calls)
+        calls.append(1)
+        if i < len(writers) and writers[i] is not None:
+            writers[i](wiki_dir)
+
+    writer.calls = calls
+    return writer
+
+
+def _snapshot_key(event_id):
+    return f"okf_snapshot_{event_id}"
+
+
+def test_wiki_write_retry_revalidates_page_from_failed_attempt(tmp_path, monkeypatch):
+    """A bad page must not be laundered in by a retry that writes nothing."""
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+    writer = _attempt_writer(
+        lambda w: (w / "record.md").write_text(_NO_FRONTMATTER),
+        None,  # retry touches nothing; the bad page is still on disk
+    )
+    _stub_gohome(tmp_path, monkeypatch, store, writer)
+
+    eid = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+
+    assert event_loop.process_next_event(store) is True
+    first = store.get_event(eid)
+    assert first["status"] == "failed"
+    assert "OKF validation failed" in first["error"]
+    # The pre-attempt snapshot is kept so the retry can reuse it.
+    assert store.get_state(_snapshot_key(eid)) is not None
+
+    store.reset_event(eid)
+    assert event_loop.process_next_event(store) is True
+    second = store.get_event(eid)
+    assert second["status"] == "failed"
+    assert "OKF validation failed" in second["error"]
+    assert "record.md" in second["error"]
+    assert _pending_types(store) == []
+    assert len(writer.calls) == 2
+
+
+def test_wiki_write_retry_succeeds_and_clears_snapshot(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+    writer = _attempt_writer(
+        lambda w: (w / "record.md").write_text(_NO_FRONTMATTER),
+        lambda w: _write_page(w, "record.md"),  # retry fixes the page
+    )
+    _stub_gohome(tmp_path, monkeypatch, store, writer)
+
+    eid = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(eid)["status"] == "failed"
+
+    store.reset_event(eid)
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(eid)["status"] == "done"
+    assert _pending_types(store) == ["wiki_updated"]
+    assert store.get_state(_snapshot_key(eid)) is None
+
+
+def test_wiki_write_success_leaves_no_snapshot_behind(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+    _stub_gohome(tmp_path, monkeypatch, store,
+                 lambda w: _write_page(w, "record.md"))
+
+    eid = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    assert event_loop.process_next_event(store) is True
+
+    assert store.get_event(eid)["status"] == "done"
+    assert store.get_state(_snapshot_key(eid)) is None
+
+
+def test_upkeep_fix_retry_revalidates_page_from_failed_attempt(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    writer = _attempt_writer(
+        lambda w: (w / "record.md").write_text(_NO_FRONTMATTER),
+        None,
+    )
+    _stub_gohome(tmp_path, monkeypatch, store, writer)
+
+    event = _start_upkeep_fix(store)
+    store.reset_event(event["id"])
+
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(event["id"])["status"] == "failed"
+
+    store.reset_event(event["id"])
+    assert event_loop.process_next_event(store) is True
+    second = store.get_event(event["id"])
+    assert second["status"] == "failed"
+    assert "OKF validation failed" in second["error"]
+    assert _pending_types(store) == []
+
+
+def test_upkeep_fix_retry_succeeds_and_clears_snapshot(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    writer = _attempt_writer(
+        lambda w: (w / "record.md").write_text(_NO_FRONTMATTER),
+        lambda w: _write_page(w, "record.md"),
+    )
+    _stub_gohome(tmp_path, monkeypatch, store, writer)
+
+    event = _start_upkeep_fix(store)
+    eid = event["id"]
+    store.reset_event(eid)
+
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(eid)["status"] == "failed"
+
+    store.reset_event(eid)
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(eid)["status"] == "done"
+    assert _pending_types(store) == ["wiki_updated"]
+    assert store.get_state(_snapshot_key(eid)) is None
+
+
+def test_snapshot_is_per_event(tmp_path, monkeypatch):
+    """Two events in flight must not share one snapshot key."""
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+    writer = _attempt_writer(
+        lambda w: (w / "one.md").write_text(_NO_FRONTMATTER),
+        lambda w: (w / "two.md").write_text(_NO_FRONTMATTER),
+    )
+    _stub_gohome(tmp_path, monkeypatch, store, writer)
+
+    first = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    second = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+
+    assert event_loop.process_next_event(store) is True
+    assert event_loop.process_next_event(store) is True
+
+    assert store.get_state(_snapshot_key(first)) is not None
+    assert store.get_state(_snapshot_key(second)) is not None
+    assert store.get_state(_snapshot_key(first)) != store.get_state(_snapshot_key(second))
+
+
+def test_corrupt_persisted_snapshot_falls_back(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
+    _stub_gohome(tmp_path, monkeypatch, store,
+                 lambda w: _write_page(w, "record.md"))
+
+    eid = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    store.set_state(_snapshot_key(eid), "not json at all")
+
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(eid)["status"] == "done"

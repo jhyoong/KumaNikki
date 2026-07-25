@@ -18,6 +18,19 @@ def test_state_get_set(tmp_path):
     assert store.get_state("jmap_state") == "token456"
 
 
+def test_state_delete(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.set_state("okf_snapshot_1", "{}")
+    store.delete_state("okf_snapshot_1")
+    assert store.get_state("okf_snapshot_1") is None
+
+
+def test_state_delete_missing_key_is_noop(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.delete_state("never_set")
+    assert store.get_state("never_set") is None
+
+
 def test_insert_message(tmp_path):
     store = Store(str(tmp_path / "state"))
     result = store.insert_message({

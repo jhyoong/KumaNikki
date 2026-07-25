@@ -87,6 +87,10 @@ class Store:
         )
         self._conn.commit()
 
+    def delete_state(self, key: str) -> None:
+        self._conn.execute("DELETE FROM state WHERE key = ?", (key,))
+        self._conn.commit()
+
     # --- Messages ---
 
     def insert_message(self, msg: dict) -> bool:

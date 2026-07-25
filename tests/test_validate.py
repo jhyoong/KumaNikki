@@ -1,3 +1,4 @@
+import os
 import time
 from pathlib import Path
 
@@ -613,6 +614,26 @@ class TestMtimeSnapshot:
         page.unlink()
         assert validate.changed_files(wiki, before) == []
 
+    def test_mtimes_are_integer_nanoseconds(self, tmp_path):
+        """Integers survive the JSON round-trip through the store exactly."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        (wiki / "page.md").write_text("content")
+        snapshot = validate.snapshot_mtimes(wiki)
+        assert snapshot
+        assert all(isinstance(v, int) for v in snapshot.values())
+
+    def test_detects_backwards_mtime(self, tmp_path):
+        """A page stamped into the past has still changed."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        page = wiki / "page.md"
+        page.write_text("content")
+        before = validate.snapshot_mtimes(wiki)
+        stamp = before[page] - 10_000_000_000
+        os.utime(page, ns=(stamp, stamp))
+        assert validate.changed_files(wiki, before) == [page]
+
 
 class TestValidateAfterWrite:
     def test_no_files_touched_passes(self, tmp_path):
@@ -698,3 +719,202 @@ class TestValidateAfterWrite:
     def test_missing_wiki_dir_passes(self, tmp_path):
         wiki = tmp_path / "gone"
         validate.validate_after_write(wiki, {})
+
+    def test_modified_page_becoming_invalid_raises(self, tmp_path):
+        """The likeliest real failure: GoHome edits a good page into a bad one."""
+        wiki = tmp_path / "wiki"
+        page = _write(wiki / "page.md", "type: Profile\n" + _GOOD_GEN)
+        before = validate.snapshot_mtimes(wiki)
+        time.sleep(0.05)
+        page.write_text("# GoHome dropped the frontmatter\n")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before)
+        assert "page.md" in str(exc.value)
+
+    def test_modified_page_staying_valid_passes(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        page = _write(wiki / "page.md", "type: Profile\n" + _GOOD_GEN)
+        before = validate.snapshot_mtimes(wiki)
+        time.sleep(0.05)
+        page.write_text(
+            "---\ntype: Profile\n" + _GOOD_GEN + "---\n# Rewritten body\n"
+        )
+        validate.validate_after_write(wiki, before)
+
+    def test_message_names_the_wiki_dir(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        (wiki / "page.md").write_text("# No frontmatter\n")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before)
+        assert f"OKF validation failed in {wiki}" in str(exc.value)
+
+    def test_same_basename_in_different_dirs_is_distinguishable(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "profile").mkdir(parents=True)
+        (wiki / "records").mkdir(parents=True)
+        before = validate.snapshot_mtimes(wiki)
+        (wiki / "profile" / "identity.md").write_text("# No frontmatter\n")
+        (wiki / "records" / "identity.md").write_text("# No frontmatter\n")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before)
+        msg = str(exc.value)
+        assert os.path.join("profile", "identity.md") in msg
+        assert os.path.join("records", "identity.md") in msg
+
+    def test_duplicates_survive_page_error_truncation(self, tmp_path):
+        """Duplicates are what the operator most needs; never truncate them all."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        _write_dupe_page(wiki / "seed0.md", "email:2026-07-20/r0")
+        _write_dupe_page(wiki / "seed1.md", "email:2026-07-20/r1")
+        _write_dupe_page(wiki / "seed2.md", "email:2026-07-20/r2")
+        before = validate.snapshot_mtimes(wiki)
+        for i in range(30):
+            (wiki / f"bad{i:02d}.md").write_text("# No frontmatter\n")
+        for i in range(3):
+            _write_dupe_page(wiki / f"dupe{i}.md", f"email:2026-07-20/r{i}")
+        with pytest.raises(RuntimeError) as exc:
+            validate.validate_after_write(wiki, before, check_duplicates=True)
+        msg = str(exc.value)
+        assert "Duplicate source" in msg
+        assert msg.count("  - ") == 20
+        assert "... and 13 more" in msg
+
+
+class TestUnreadableFiles:
+    """An OSError must be reported as a validation error, never escape raw."""
+
+    def test_vanished_file_is_reported(self, tmp_path):
+        errors = validate.validate_page(tmp_path / "gone.md")
+        assert len(errors) == 1
+        assert "gone.md" in errors[0]
+        assert "unreadable" in errors[0]
+
+    def test_vanished_file_in_only_files_does_not_raise(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        errors = validate.validate_wiki_dir(wiki, only_files=[wiki / "gone.md"])
+        assert any("unreadable" in e for e in errors)
+
+    def test_unreadable_file_is_reported(self, tmp_path):
+        if os.geteuid() == 0:
+            pytest.skip("root can read anything")
+        page = _write(tmp_path / "locked.md", "type: Profile\n" + _GOOD_GEN)
+        page.chmod(0o000)
+        try:
+            errors = validate.validate_page(page)
+            assert len(errors) == 1
+            assert "unreadable" in errors[0]
+        finally:
+            page.chmod(0o644)
+
+    def test_detect_duplicate_sources_skips_unreadable_page(self, tmp_path):
+        if os.geteuid() == 0:
+            pytest.skip("root can read anything")
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        b = _write_dupe_page(wiki / "b.md", "email:2026-07-20/abc")
+        locked = _write_dupe_page(wiki / "locked.md", "email:2026-07-20/xyz")
+        locked.chmod(0o000)
+        try:
+            dupes = validate.detect_duplicate_sources(wiki, new_files=[b])
+            assert len(dupes) == 1
+        finally:
+            locked.chmod(0o644)
+
+    def test_detect_duplicate_sources_skips_vanished_new_file(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write_dupe_page(wiki / "a.md", "email:2026-07-20/abc")
+        assert validate.detect_duplicate_sources(
+            wiki, new_files=[wiki / "gone.md"]
+        ) == []
+
+    def test_validate_after_write_reports_vanished_file(self, tmp_path):
+        """The real race: the file is gone between snapshot and validation."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        page = wiki / "page.md"
+        page.write_text("# No frontmatter\n")
+        touched = validate.changed_files(wiki, {})
+        assert touched == [page]
+        page.unlink()
+        # Simulating the race directly: only_files still names the dead path.
+        errors = validate.validate_wiki_dir(wiki, only_files=touched, base=wiki)
+        assert any("unreadable" in e for e in errors)
+
+
+class TestErrorLabels:
+    def test_default_label_is_basename(self, tmp_path):
+        page = _write(tmp_path / "sub" / "identity.md", "type: Profile\n")
+        errors = validate.validate_page(page)
+        assert errors[0].startswith("identity.md:")
+
+    def test_base_label_is_relative_path(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        page = _write(wiki / "profile" / "identity.md", "type: Profile\n")
+        errors = validate.validate_page(page, base=wiki)
+        assert errors[0].startswith(os.path.join("profile", "identity.md") + ":")
+
+    def test_base_label_on_broken_yaml(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        page = _write(wiki / "profile" / "identity.md", _BROKEN_YAML)
+        errors = validate.validate_page(page, base=wiki)
+        assert len(errors) == 1
+        assert errors[0].startswith(os.path.join("profile", "identity.md") + ":")
+        assert "invalid YAML" in errors[0]
+
+    def test_base_label_on_missing_frontmatter(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "profile").mkdir(parents=True)
+        page = wiki / "profile" / "identity.md"
+        page.write_text("# No frontmatter\n")
+        errors = validate.validate_page(page, base=wiki)
+        assert errors[0].startswith(os.path.join("profile", "identity.md") + ":")
+
+    def test_validate_wiki_dir_passes_base_through(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        _write(wiki / "profile" / "identity.md", "type: Profile\n")
+        errors = validate.validate_wiki_dir(wiki, base=wiki)
+        assert any(
+            e.startswith(os.path.join("profile", "identity.md") + ":")
+            for e in errors
+        )
+
+    def test_base_outside_path_falls_back_to_full_path(self, tmp_path):
+        page = _write(tmp_path / "elsewhere" / "identity.md", "type: Profile\n")
+        errors = validate.validate_page(page, base=tmp_path / "wiki")
+        assert errors[0].startswith(str(page) + ":")
+
+
+class TestSymlinkedPages:
+    def test_symlinked_page_does_not_duplicate_itself(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        real = tmp_path / "outside"
+        real.mkdir(parents=True)
+        target = real / "record.md"
+        _write_dupe_page(target, "email:2026-07-20/abc")
+        wiki.mkdir()
+        link = wiki / "record.md"
+        link.symlink_to(target)
+        assert validate.detect_duplicate_sources(wiki, new_files=[link]) == []
+
+    def test_symlink_and_target_both_in_wiki_report_once(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        target = _write_dupe_page(wiki / "real.md", "email:2026-07-20/abc")
+        link = wiki / "alias.md"
+        link.symlink_to(target)
+        # Same underlying file reached two ways -- not a genuine duplicate.
+        assert validate.detect_duplicate_sources(wiki, new_files=[link]) == []
+
+    def test_validate_after_write_ignores_symlink_self_duplicate(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        real = tmp_path / "outside"
+        real.mkdir(parents=True)
+        target = real / "record.md"
+        _write_dupe_page(target, "email:2026-07-20/abc")
+        wiki.mkdir()
+        before = validate.snapshot_mtimes(wiki)
+        (wiki / "record.md").symlink_to(target)
+        validate.validate_after_write(wiki, before, check_duplicates=True)
