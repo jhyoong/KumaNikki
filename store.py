@@ -91,6 +91,16 @@ class Store:
         self._conn.execute("DELETE FROM state WHERE key = ?", (key,))
         self._conn.commit()
 
+    def delete_state_prefix(self, prefix: str) -> None:
+        # LIKE treats % and _ as wildcards, so a prefix containing either would
+        # match more keys than asked for. Escape them (and the escape character
+        # itself) rather than trusting callers to pass literal-safe prefixes.
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        self._conn.execute(
+            "DELETE FROM state WHERE key LIKE ? ESCAPE '\\'", (escaped + "%",)
+        )
+        self._conn.commit()
+
     # --- Messages ---
 
     def insert_message(self, msg: dict) -> bool:

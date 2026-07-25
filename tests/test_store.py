@@ -376,3 +376,32 @@ def test_next_pending_event_migrate_priority(tmp_path):
 def test_type_priority_values_are_unique():
     values = list(Store._TYPE_PRIORITY.values())
     assert len(values) == len(set(values))
+
+
+def test_delete_state_prefix(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.set_state("okf_snapshot_1", "a")
+    store.set_state("okf_snapshot_2", "b")
+    store.set_state("triage_confidence_threshold", "0.9")
+
+    store.delete_state_prefix("okf_snapshot_")
+
+    assert store.get_state("okf_snapshot_1") is None
+    assert store.get_state("okf_snapshot_2") is None
+    assert store.get_state("triage_confidence_threshold") == "0.9"
+
+
+def test_delete_state_prefix_does_not_treat_wildcards_as_patterns(tmp_path):
+    store = Store(str(tmp_path / "state"))
+    store.set_state("a_b", "literal underscore match")
+    store.set_state("axb", "must survive")
+    store.set_state("100%_off", "literal percent match")
+    store.set_state("100pct_off", "must survive")
+
+    store.delete_state_prefix("a_")
+    store.delete_state_prefix("100%")
+
+    assert store.get_state("a_b") is None
+    assert store.get_state("100%_off") is None
+    assert store.get_state("axb") == "must survive"
+    assert store.get_state("100pct_off") == "must survive"

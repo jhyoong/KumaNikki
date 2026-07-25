@@ -5,6 +5,7 @@ import pytest
 
 import event_loop
 import gohome
+import validate
 from store import Store
 
 
@@ -651,46 +652,194 @@ def test_corrupt_persisted_snapshot_falls_back(tmp_path, monkeypatch):
 # --- OKF one-shot migration ------------------------------------------------
 
 
-def test_handle_wiki_migrate(tmp_path, monkeypatch):
-    store = Store(str(tmp_path / "state"))
-
+def _stub_migrate_gohome(tmp_path, monkeypatch, store, *,
+                         exit_code=0, output="Migrated 5 pages", writer=None):
+    """Point config.WIKI_PATH at a temp wiki and record the GoHome kwargs."""
     wiki_dir = tmp_path / "wiki"
-    wiki_dir.mkdir()
+    wiki_dir.mkdir(exist_ok=True)
     monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+    calls = []
 
     def fake_run_gohome(**kwargs):
+        calls.append(kwargs)
         store.insert_audit_entry(
             kwargs["event_id"], kwargs["action"],
             kwargs.get("prompt", ""), kwargs.get("source"),
         )
-        return gohome.GoHomeResult(output="Migrated 5 pages", exit_code=0, duration_ms=100)
+        if writer is not None:
+            writer(wiki_dir)
+        return gohome.GoHomeResult(output=output, exit_code=exit_code, duration_ms=100)
 
     monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+    return wiki_dir, calls
 
-    eid = store.insert_event("wiki_migrate", {}, source="manual")
+
+def _start_migrate(store, payload=None, source="manual"):
+    eid = store.insert_event("wiki_migrate", payload or {}, source=source)
     store.mark_event(eid, "processing")
-    event_loop.handle_wiki_migrate(store, store.get_event(eid))
+    return store.get_event(eid)
+
+
+def _updated_payload(store):
+    updated = [e for e in store.get_events_by_status("pending") if e["type"] == "wiki_updated"]
+    assert len(updated) == 1
+    return json.loads(updated[0]["payload"])
+
+
+def test_handle_wiki_migrate(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    wiki_dir, calls = _stub_migrate_gohome(tmp_path, monkeypatch, store)
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store, source="manual"))
 
     assert _pending_types(store) == ["wiki_updated"]
+    assert len(calls) == 1
+    kwargs = calls[0]
+    assert kwargs["action"] == "migrate"
+    # Without work_dir GoHome inherits the process CWD and migrates the wrong tree.
+    assert kwargs["work_dir"] == str(wiki_dir)
+    assert kwargs["source"] == "manual"
+    # Pin the template: upkeep.txt contains neither of these.
+    assert "OKF v0.2" in kwargs["prompt"]
+    assert "wiki migration agent" in kwargs["prompt"]
 
 
 def test_handle_wiki_migrate_gohome_failure_raises(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "state"))
+    _stub_migrate_gohome(tmp_path, monkeypatch, store,
+                         exit_code=1, output="migration blew up")
+
+    with pytest.raises(RuntimeError) as exc:
+        event_loop.handle_wiki_migrate(store, _start_migrate(store))
+
+    assert "migration blew up" in str(exc.value)
+    assert _pending_types(store) == []
+    assert store.get_state("okf_migrated_at") is None
+
+
+# --- Migration reports conformance without enforcing it --------------------
+
+
+def test_handle_wiki_migrate_clean_wiki_reports_no_errors(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _stub_migrate_gohome(tmp_path, monkeypatch, store,
+                         writer=lambda w: _write_page(w, "record.md"))
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
+
+    payload = _updated_payload(store)
+    assert payload["migrate"] is True
+    assert payload["validation_errors"] == []
+    assert payload["validation_error_count"] == 0
+
+
+def test_handle_wiki_migrate_records_leftover_nonconformant_pages(tmp_path, monkeypatch):
+    """A page the migration failed to convert is reported, not raised."""
+    store = Store(str(tmp_path / "state"))
+
+    def writer(w):
+        _write_page(w, "record.md")
+        (w / "legacy_a.md").write_text(_NO_FRONTMATTER)
+
+    _stub_migrate_gohome(tmp_path, monkeypatch, store, writer=writer)
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
+
+    payload = _updated_payload(store)
+    assert payload["validation_error_count"] == 1
+    assert any("legacy_a.md" in e for e in payload["validation_errors"])
+    # Non-fatal: the migration still completed and stamped itself.
+    assert store.get_state("okf_migrated_at") is not None
+
+
+def test_handle_wiki_migrate_caps_reported_errors(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    n = validate._MAX_REPORTED_ERRORS + 3
+
+    def writer(w):
+        for i in range(n):
+            (w / f"legacy_{i}.md").write_text(_NO_FRONTMATTER)
+
+    _stub_migrate_gohome(tmp_path, monkeypatch, store, writer=writer)
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
+
+    payload = _updated_payload(store)
+    assert payload["validation_error_count"] == n
+    assert len(payload["validation_errors"]) == validate._MAX_REPORTED_ERRORS
+
+
+# --- Migration is one-shot -------------------------------------------------
+
+
+def test_handle_wiki_migrate_second_run_is_a_noop(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _, calls = _stub_migrate_gohome(tmp_path, monkeypatch, store)
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
+    stamp = store.get_state("okf_migrated_at")
+    assert len(calls) == 1
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
+
+    # The destructive prompt did not run a second time.
+    assert len(calls) == 1
+    assert store.get_state("okf_migrated_at") == stamp
+    assert _pending_types(store) == ["wiki_updated"]
+
+
+def test_handle_wiki_migrate_force_reruns(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "state"))
+    _, calls = _stub_migrate_gohome(tmp_path, monkeypatch, store)
+
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
+    event_loop.handle_wiki_migrate(store, _start_migrate(store, {"force": True}))
+
+    assert len(calls) == 2
+    assert _pending_types(store) == ["wiki_updated", "wiki_updated"]
+
+
+# --- Migration invalidates persisted retry snapshots ------------------------
+
+
+def test_migrate_clears_snapshots_so_failed_wiki_write_can_retry(tmp_path, monkeypatch):
+    """A snapshot older than the migration would deadlock its event forever."""
+    store = Store(str(tmp_path / "state"))
+    _make_msg(store)
 
     wiki_dir = tmp_path / "wiki"
     wiki_dir.mkdir()
     monkeypatch.setattr("config.WIKI_PATH", str(wiki_dir))
+    (wiki_dir / "old.md").write_text(_NO_FRONTMATTER)
 
-    def fake_run_gohome(**kwargs):
-        return gohome.GoHomeResult(output="migration blew up", exit_code=1, duration_ms=10)
+    # Attempt 1 of wiki_write fails, persisting a snapshot of the pre-OKF wiki.
+    def bad_write(**kwargs):
+        (wiki_dir / "record.md").write_text(_NO_FRONTMATTER)
+        return gohome.GoHomeResult(output="wrote", exit_code=0, duration_ms=10)
 
-    monkeypatch.setattr("gohome.run_gohome", fake_run_gohome)
+    monkeypatch.setattr("gohome.run_gohome", bad_write)
+    write_id = store.insert_event("wiki_write", {"msg_id": "abc123"}, source="webhook")
+    assert event_loop.process_next_event(store) is True
+    assert store.get_event(write_id)["status"] == "failed"
+    assert store.get_state(_snapshot_key(write_id)) is not None
 
-    eid = store.insert_event("wiki_migrate", {}, source="manual")
-    store.mark_event(eid, "processing")
+    # The migration rewrites old.md but leaves it non-conformant.
+    def migrate_run(**kwargs):
+        (wiki_dir / "old.md").write_text(_NO_FRONTMATTER + "touched by migration\n")
+        return gohome.GoHomeResult(output="migrated", exit_code=0, duration_ms=10)
 
-    with pytest.raises(RuntimeError) as exc:
-        event_loop.handle_wiki_migrate(store, store.get_event(eid))
+    monkeypatch.setattr("gohome.run_gohome", migrate_run)
+    event_loop.handle_wiki_migrate(store, _start_migrate(store))
 
-    assert "migration blew up" in str(exc.value)
-    assert _pending_types(store) == []
+    assert store.get_state(_snapshot_key(write_id)) is None
+
+    # Retry: GoHome writes a valid page, and only that page is in scope.
+    def good_write(**kwargs):
+        _write_page(wiki_dir, "record.md")
+        return gohome.GoHomeResult(output="wrote", exit_code=0, duration_ms=10)
+
+    monkeypatch.setattr("gohome.run_gohome", good_write)
+    store.reset_event(write_id)
+    event_loop.run_loop(store)  # drains the migration's wiki_updated first
+    assert store.get_event(write_id)["error"] is None
+    assert store.get_event(write_id)["status"] == "done"

@@ -1,5 +1,6 @@
 # cli.py
 import argparse
+import json
 import sys
 
 
@@ -20,7 +21,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Show pipeline statistics")
     sub.add_parser("upkeep", help="Run wiki upkeep (find stale/duplicate/contradictory facts)")
-    sub.add_parser("migrate", help="One-shot OKF migration of existing wiki pages")
+    migrate = sub.add_parser(
+        "migrate",
+        help="One-shot OKF migration of existing wiki pages (runs once; rewrites, moves and deletes files)",
+    )
+    migrate.add_argument(
+        "--force", action="store_true",
+        help="Re-run even though the wiki has already been migrated (not idempotent)",
+    )
+    migrate.add_argument(
+        "--yes", action="store_true", help="Skip the confirmation prompt",
+    )
     sub.add_parser("start", help="Run everything: web UI, webhook listener, upkeep scheduler, event processor")
 
     return parser
@@ -117,18 +128,57 @@ def cmd_upkeep():
     print(f"\nDone. {len(upkeep_reviews)} upkeep issues found and queued for review.")
 
 
-def cmd_migrate():
+def cmd_migrate(force=False, yes=False):
     import config
     import event_loop
     from store import Store
 
     store = Store(config.STATE_DIR)
     print("=== KumaNikki Wiki Migration ===\n")
-    print("Creating migrate event...")
-    store.insert_event("wiki_migrate", {}, source="manual")
+    print(f"This rewrites, moves and deletes pages in {config.WIKI_PATH}.")
+    print("It is one-shot and NOT idempotent, and nothing here commits for you.")
+    print(f"Commit {config.WIKI_PATH} in its own git repo first so you can undo this.\n")
+
+    already = store.get_state("okf_migrated_at")
+    if already and not force:
+        print(f"Wiki was already migrated at {already}. Use --force to re-run.")
+        return
+
+    if not yes:
+        answer = input("Type 'migrate' to proceed: ").strip()
+        if answer != "migrate":
+            print("Aborted.")
+            return
+
+    print("\nCreating migrate event...")
+    eid = store.insert_event("wiki_migrate", {"force": force}, source="manual")
     print("Processing...")
     event_loop.run_loop(store)
-    print("Done.")
+
+    event = store.get_event(eid)
+    if event["status"] == "failed":
+        print(f"\nMigration failed: {event['error']}")
+        sys.exit(1)
+
+    updated = [
+        e for e in store.get_all_events(limit=50)
+        if e["parent_id"] == eid and e["type"] == "wiki_updated"
+    ]
+    if not updated:
+        print("\nDone (nothing to migrate).")
+        return
+
+    payload = json.loads(updated[0]["payload"])
+    count = payload.get("validation_error_count", 0)
+    print(f"\nDone. {count} page(s) are not OKF-conformant after migration.")
+    if count:
+        # Reported, not enforced: nothing downstream re-checks these pages.
+        for line in payload.get("validation_errors", []):
+            print(f"  - {line}")
+        shown = len(payload.get("validation_errors", []))
+        if count > shown:
+            print(f"  ... and {count - shown} more")
+        print("\nFix these by hand or with `kumanikki upkeep`.")
 
 
 def cmd_start():
@@ -209,7 +259,7 @@ def main():
         "retry": lambda: cmd_retry(args.event_id),
         "status": cmd_status,
         "upkeep": cmd_upkeep,
-        "migrate": cmd_migrate,
+        "migrate": lambda: cmd_migrate(force=args.force, yes=args.yes),
         "start": cmd_start,
     }
 
